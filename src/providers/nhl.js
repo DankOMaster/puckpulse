@@ -1,4 +1,6 @@
 import {
+  normalizeName,
+  shortNameKey,
   normalizeTeamAbbrev,
   parseToiToSeconds,
   getHockeyDayET,
@@ -341,6 +343,73 @@ export async function fetchTeamClubStats(teamAbbrev, fetcher = fetch) {
     });
   }
   return skaters;
+}
+
+/**
+ * Fetch today's live NHL scoreboard and extract every player who has scored 1+ goal
+ * (excluding shootout goals, which do not count as NHL goals or Tims Challenge wins).
+ */
+export async function fetchLiveGoalScorers(dateStr = getHockeyDayET(), fetcher = fetch) {
+  const data = await fetchJson(`${NHL_WEB_BASE}/score/${dateStr}`, fetcher);
+  const rawGames = Array.isArray(data?.games) ? data.games : [];
+
+  const scorersById = {};
+  const scorersByName = {};
+  let liveGames = 0;
+  let finalGames = 0;
+  let upcomingGames = 0;
+
+  for (const g of rawGames) {
+    const state = String(g?.gameState || 'FUT').toUpperCase();
+    if (state === 'LIVE' || state === 'CRIT') liveGames++;
+    else if (state === 'FINAL' || state === 'OFF') finalGames++;
+    else upcomingGames++;
+
+    const goals = Array.isArray(g?.goals) ? g.goals : [];
+    for (const goal of goals) {
+      // Shootout goals do not count as official NHL goals or Tims Hockey Challenge wins
+      const periodType = String(goal?.periodDescriptor?.periodType || '').toUpperCase();
+      if (periodType === 'SO') continue;
+
+      const pid = Number(goal?.playerId);
+      if (Number.isFinite(pid) && pid > 0) {
+        const key = String(pid);
+        scorersById[key] = (scorersById[key] || 0) + 1;
+      }
+
+      const first = goal?.firstName?.default || goal?.firstName || '';
+      const last = goal?.lastName?.default || goal?.lastName || '';
+      const fullName = `${first} ${last}`.trim() || goal?.name?.default || '';
+      const team = normalizeTeamAbbrev(goal?.teamAbbrev?.default || goal?.teamAbbrev || '');
+      const norm = normalizeName(fullName);
+      const shortKey = shortNameKey(fullName);
+
+      if (norm) {
+        if (team) {
+          const teamNorm = `${team}:${norm}`;
+          scorersByName[teamNorm] = (scorersByName[teamNorm] || 0) + 1;
+        }
+        scorersByName[norm] = (scorersByName[norm] || 0) + 1;
+      }
+      if (team && shortKey) {
+        const teamShort = `${team}:${shortKey}`;
+        scorersByName[teamShort] = (scorersByName[teamShort] || 0) + 1;
+      }
+    }
+  }
+
+  const totalGames = rawGames.length;
+  return {
+    date: data?.currentDate || dateStr,
+    checkedAt: new Date().toISOString(),
+    totalGames,
+    liveGames,
+    finalGames,
+    upcomingGames,
+    allFinal: totalGames > 0 && finalGames === totalGames,
+    scorersById,
+    scorersByName,
+  };
 }
 
 /**

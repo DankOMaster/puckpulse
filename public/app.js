@@ -4,9 +4,13 @@
  */
 
 const STORAGE_TICKET = 'puckpulse_ticket_v2';
+const LIVE_POLL_MS = 120_000; // Check live NHL goal scorers every 2 minutes
 
 const state = {
   board: null,
+  liveGoals: null,
+  lastGoalsFetchAt: 0,
+  pollTimer: null,
   mobileTab: '1',
   hideOut: true,
   expandedIds: new Set(),
@@ -38,6 +42,44 @@ function esc(str) {
 
 function pct(prob) {
   return `${Math.round((Number(prob) || 0) * 100)}%`;
+}
+
+function normalizeLookupName(name) {
+  return String(name || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function shortLookupKey(name) {
+  const parts = normalizeLookupName(name).split(' ').filter(Boolean);
+  if (parts.length < 2) return parts[0] || '';
+  return `${parts[0][0]} ${parts[parts.length - 1]}`;
+}
+
+function getPlayerGoalsToday(player) {
+  const lg = state.liveGoals;
+  if (!lg || !player) return 0;
+  if (player.playerId && lg.scorersById?.[String(player.playerId)]) {
+    return Number(lg.scorersById[String(player.playerId)]) || 0;
+  }
+  const byName = lg.scorersByName || {};
+  const team = String(player.team || '').toUpperCase();
+  const norm = normalizeLookupName(player.name);
+  const shortKey = shortLookupKey(player.name);
+  if (team && norm && byName[`${team}:${norm}`]) return Number(byName[`${team}:${norm}`]) || 0;
+  if (team && shortKey && byName[`${team}:${shortKey}`]) return Number(byName[`${team}:${shortKey}`]) || 0;
+  if (norm && byName[norm]) return Number(byName[norm]) || 0;
+  return 0;
+}
+
+function renderScoredCheck(goals) {
+  if (!goals || goals < 1) return '';
+  const label = goals > 1 ? `Scored ${goals} goals today` : 'Scored a goal today';
+  return `<span class="scored-check" title="${label}" aria-label="${label}"><svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 8.5 6.5 12 13 4.5"/></svg>${goals > 1 ? `<span>${goals}G</span>` : ''}</span>`;
 }
 
 function formatStartTime(iso) {
@@ -93,17 +135,60 @@ function syncTicketFromBoard(board, forceTop = false) {
   saveTicket();
 }
 
-/* ---- API Fetching ---- */
+/* ---- API Fetching & Periodic Live Goal Checks ---- */
+function stopLiveGoalPolling() {
+  if (state.pollTimer) {
+    clearInterval(state.pollTimer);
+    state.pollTimer = null;
+  }
+}
+
+function startLiveGoalPolling() {
+  stopLiveGoalPolling();
+  if (!state.board || state.board.noGamesToday) return;
+  if (state.liveGoals?.allFinal) return;
+  state.pollTimer = setInterval(() => {
+    if (!document.hidden && !state.liveGoals?.allFinal) {
+      fetchLiveGoals();
+    }
+  }, LIVE_POLL_MS);
+}
+
+async function fetchLiveGoals() {
+  if (!state.board?.date || state.board.noGamesToday) return;
+  try {
+    state.lastGoalsFetchAt = Date.now();
+    const res = await fetch(
+      `/api/live-goals?date=${encodeURIComponent(state.board.date)}`,
+      { headers: { Accept: 'application/json' } }
+    );
+    if (!res.ok) return;
+    const data = await res.json();
+    state.liveGoals = data;
+    if (data?.allFinal) stopLiveGoalPolling();
+    renderTicketStrip();
+    renderBoard();
+  } catch {
+    // Keep current board state silently if live score check temporarily fails
+  }
+}
+
 async function fetchBoard() {
   state.error = null;
+  stopLiveGoalPolling();
   renderSkeleton();
   try {
     const res = await fetch('/api/board', { headers: { Accept: 'application/json' } });
     const data = await res.json();
     if (!res.ok) throw new Error(data?.error || `Server error (${res.status})`);
     state.board = data;
+    state.liveGoals = null;
     syncTicketFromBoard(data);
     renderAll();
+    if (!data.noGamesToday) {
+      fetchLiveGoals();
+      startLiveGoalPolling();
+    }
   } catch (err) {
     state.error = err?.message || 'Unable to reach live NHL data right now.';
     renderError();
@@ -181,12 +266,17 @@ function renderTicketStrip() {
       const opp = p.matchup
         ? `${p.matchup.homeAway === 'HOME' ? 'vs' : '@'} ${p.matchup.opponent}`
         : '';
+      const goalsToday = getPlayerGoalsToday(p);
+      const isScored = goalsToday >= 1;
       return `
-        <button type="button" class="ticket-slot ${active ? 'ticket-slot-active' : ''}" data-jump="${num}">
+        <button type="button" class="ticket-slot ${active ? 'ticket-slot-active' : ''} ${isScored ? 'is-scored' : ''}" data-jump="${num}">
           <div class="ticket-slot-meta">
             <span class="ticket-slot-label">Pick #${num}</span>
-            <div class="ticket-slot-name">${esc(p.name)}</div>
-            <div class="ticket-slot-sub">${esc(p.team)} ${esc(opp)} · ${esc(p.primarySignal?.shortLabel || 'Top pick')}</div>
+            <div class="ticket-slot-name-row">
+              <div class="ticket-slot-name">${esc(p.name)}</div>
+              ${renderScoredCheck(goalsToday)}
+            </div>
+            <div class="ticket-slot-sub">${esc(p.team)} ${esc(opp)} · ${isScored ? (goalsToday > 1 ? `Scored ${goalsToday}G tonight` : 'Scored tonight') : esc(p.primarySignal?.shortLabel || 'Top pick')}</div>
           </div>
           <span class="ticket-slot-pct">${pct(p.winProbability)}</span>
         </button>
@@ -201,7 +291,9 @@ function renderTicketStrip() {
   els.mobileTicketText.textContent = [1, 2, 3]
     .map((n) => {
       const p = state.selectedTicket[n];
-      return p ? `#${n} ${p.name.split(' ').slice(-1)[0]}` : `#${n} —`;
+      if (!p) return `#${n} —`;
+      const hit = getPlayerGoalsToday(p) >= 1 ? ' ✓' : '';
+      return `#${n} ${p.name.split(' ').slice(-1)[0]}${hit}`;
     })
     .join(' · ');
 }
@@ -274,6 +366,8 @@ function renderPlayerItem(p, listNum) {
   const isPicked = String(state.selectedTicket[listNum]?.id) === String(p.id);
   const isExpanded = state.expandedIds.has(`${listNum}:${p.id}`);
   const isOut = p.injury.severity === 'OUT';
+  const goalsToday = getPlayerGoalsToday(p);
+  const isScored = goalsToday >= 1;
   const opp = p.matchup
     ? `${p.team} ${p.matchup.homeAway === 'HOME' ? 'vs' : '@'} ${p.matchup.opponent}${
         p.matchup.startTimeUTC ? ` · ${formatStartTime(p.matchup.startTimeUTC)}` : ''
@@ -291,12 +385,13 @@ function renderPlayerItem(p, listNum) {
 
   return `
     <li class="player-item">
-      <div class="player-row ${isPicked ? 'is-picked' : ''} ${isOut ? 'is-out' : ''}" data-pick-row="${listNum}:${esc(p.id)}">
+      <div class="player-row ${isPicked ? 'is-picked' : ''} ${isScored ? 'is-scored' : ''} ${isOut ? 'is-out' : ''}" data-pick-row="${listNum}:${esc(p.id)}">
         <span class="rank-num ${p.rank === 1 && !isOut ? 'is-top' : ''}">#${p.rank}</span>
 
         <div class="player-info">
           <div class="player-name-row">
             <span class="player-name">${esc(p.name)}</span>
+            ${renderScoredCheck(goalsToday)}
           </div>
           <div class="player-matchup">${esc(opp)}</div>
           <div class="player-meta-line">
@@ -431,6 +526,18 @@ function bindEvents() {
     btn.addEventListener('click', () => {
       document.getElementById(btn.getAttribute('data-close-dialog'))?.close();
     });
+  });
+
+  document.addEventListener('visibilitychange', () => {
+    if (
+      !document.hidden &&
+      state.board &&
+      !state.board.noGamesToday &&
+      !state.liveGoals?.allFinal &&
+      Date.now() - state.lastGoalsFetchAt >= 60_000
+    ) {
+      fetchLiveGoals();
+    }
   });
 }
 

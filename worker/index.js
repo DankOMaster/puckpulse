@@ -1,6 +1,6 @@
 import { buildDailyBoard } from '../src/service/board.js';
 import { getHockeyDayET } from '../src/engine/normalize.js';
-import { fetchPlayerGameLog } from '../src/providers/nhl.js';
+import { fetchPlayerGameLog, fetchLiveGoalScorers } from '../src/providers/nhl.js';
 import { analyzePlayerPatterns } from '../src/engine/patterns.js';
 import { buildOfflinePreviewBoard } from '../src/service/offline-preview.js';
 
@@ -174,6 +174,10 @@ function validateManualPayload(body) {
 
 function boardCacheKeyUrl(date, mode) {
   return `https://puckpulse.cache/v7/api/board?date=${date}&mode=${mode}`;
+}
+
+function liveGoalsCacheKeyUrl(date) {
+  return `https://puckpulse.cache/v1/api/live-goals?date=${date}`;
 }
 
 function publishedListsKvKey(date) {
@@ -574,6 +578,79 @@ export function createWorkerHandler({
         return jsonResponse({ ok: true, date, cleared: true }, 200, {
           'Cache-Control': 'no-store',
         });
+      }
+
+      // ---- Live Goal Scorers Endpoint (Edge-cached 60s for periodic client checks) ----
+      if (path === '/api/live-goals' && method === 'GET') {
+        const rawDate = url.searchParams.get('date');
+        if (rawDate && !DATE_RE.test(rawDate)) {
+          return jsonResponse({ error: 'Invalid date parameter. Expected YYYY-MM-DD.' }, 400);
+        }
+        const date = rawDate || getHockeyDayET();
+
+        if (env?.PUCKPULSE_OFFLINE_DEMO === '1' || url.searchParams.get('preview') === 'sample') {
+          return jsonResponse(
+            {
+              date,
+              checkedAt: new Date().toISOString(),
+              totalGames: 0,
+              liveGames: 0,
+              finalGames: 0,
+              upcomingGames: 0,
+              allFinal: false,
+              scorersById: {},
+              scorersByName: {},
+            },
+            200,
+            { 'Cache-Control': 'no-store' }
+          );
+        }
+
+        const cache = getCache();
+        const cacheKey = new Request(liveGoalsCacheKeyUrl(date));
+        if (cache) {
+          const cached = await cache.match(cacheKey);
+          if (cached) {
+            const resp = withSecurityHeaders(cached);
+            resp.headers.set('X-PuckPulse-Cache', 'HIT');
+            return resp;
+          }
+        }
+
+        try {
+          const result = await fetchLiveGoalScorers(date, fetcher);
+          const response = new Response(JSON.stringify(result), {
+            status: 200,
+            headers: {
+              ...getSecurityHeaders(),
+              'Cache-Control': result.allFinal
+                ? 'public, max-age=300, stale-while-revalidate=600'
+                : 'public, max-age=60, stale-while-revalidate=90',
+              'X-PuckPulse-Cache': 'MISS',
+            },
+          });
+
+          if (cache) {
+            const putTask = cache.put(cacheKey, response.clone());
+            if (ctx?.waitUntil) ctx.waitUntil(putTask);
+            else await putTask;
+          }
+          return response;
+        } catch (err) {
+          console.error(
+            JSON.stringify({
+              level: 'error',
+              event: 'live_goals_failed',
+              date,
+              message: err?.message || 'Unknown error',
+            })
+          );
+          return jsonResponse(
+            { error: 'Unable to check live scores right now.', date },
+            502,
+            { 'Cache-Control': 'no-store' }
+          );
+        }
       }
 
       // ---- Public Board Endpoint (Published KV Lists -> Edge Cache -> Live Fallback) ----

@@ -54,6 +54,12 @@
   --caution-bg: #fef7e8;
   --caution-border: #f1d49c;
 
+  --scored-bg: #ecfdf3;
+  --scored-bg-hover: #dcfce7;
+  --scored-border: #86efac;
+  --scored-ink: #15803d;
+  --scored-badge: #16a34a;
+
   --pulse-off: #e6e3e0;
   --pulse-on: #c8102e;
 
@@ -328,6 +334,28 @@ body {
 .ticket-slot-active {
   border-color: var(--red);
   background: var(--red-soft);
+}
+
+.ticket-slot.is-scored {
+  background: var(--scored-bg);
+  border-color: var(--scored-border);
+}
+
+.ticket-slot.is-scored:hover {
+  background: var(--scored-bg-hover);
+  border-color: var(--scored-badge);
+}
+
+.ticket-slot.is-scored .ticket-slot-pct,
+.ticket-slot.is-scored .ticket-slot-label {
+  color: var(--scored-ink);
+}
+
+.ticket-slot-name-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
 }
 
 .ticket-slot-meta {
@@ -620,6 +648,25 @@ body {
   background: var(--red-soft);
 }
 
+.player-row.is-scored {
+  background: var(--scored-bg);
+  box-shadow: inset 0 0 0 1px var(--scored-border);
+}
+
+.player-row.is-scored:hover {
+  background: var(--scored-bg-hover);
+}
+
+.player-row.is-scored .rank-num,
+.player-row.is-scored .win-pct {
+  color: var(--scored-ink);
+}
+
+.player-row.is-scored .pick-chip.picked {
+  background: var(--scored-badge);
+  border-color: var(--scored-badge);
+}
+
 .player-row.is-out {
   opacity: 0.58;
   background: var(--surface-subtle);
@@ -644,8 +691,31 @@ body {
 
 .player-name-row {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 6px;
+  min-width: 0;
+}
+
+.scored-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  flex-shrink: 0;
+  height: 19px;
+  min-width: 19px;
+  padding: 0 4px;
+  border-radius: var(--radius-pill);
+  background: var(--scored-badge);
+  color: var(--white);
+  font-family: var(--font-label);
+  font-size: 0.68rem;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.scored-check svg {
+  display: block;
 }
 
 .player-name {

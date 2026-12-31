@@ -276,3 +276,74 @@ test('Admin secret comparison is strict and admin publish persists official list
   assert.equal(delRes.status, 200);
   assert.equal(kv.store.size, 0);
 });
+
+test('Worker /api/live-goals extracts real scorers and ignores shootout goals', async () => {
+  const worker = createWorkerHandler({
+    getCache: () => null,
+    fetcher: async (url) => {
+      if (String(url).includes('/score/2026-12-31')) {
+        return new Response(
+          JSON.stringify({
+            currentDate: '2026-12-31',
+            games: [
+              {
+                id: 1,
+                gameState: 'LIVE',
+                goals: [
+                  {
+                    playerId: 8478402,
+                    firstName: { default: 'Connor' },
+                    lastName: { default: 'McDavid' },
+                    teamAbbrev: 'EDM',
+                    periodDescriptor: { periodType: 'REG' },
+                  },
+                  {
+                    playerId: 8478402,
+                    firstName: { default: 'Connor' },
+                    lastName: { default: 'McDavid' },
+                    teamAbbrev: 'EDM',
+                    periodDescriptor: { periodType: 'OT' },
+                  },
+                  {
+                    playerId: 8479318,
+                    firstName: { default: 'Auston' },
+                    lastName: { default: 'Matthews' },
+                    teamAbbrev: 'TOR',
+                    periodDescriptor: { periodType: 'SO' },
+                  },
+                ],
+              },
+              {
+                id: 2,
+                gameState: 'OFF',
+                goals: [],
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response('{}', { status: 404 });
+    },
+  });
+
+  const badDate = await worker.fetch(
+    new Request('https://puckpulse.app/api/live-goals?date=bad'),
+    {}
+  );
+  assert.equal(badDate.status, 400);
+
+  const res = await worker.fetch(
+    new Request('https://puckpulse.app/api/live-goals?date=2026-12-31'),
+    {}
+  );
+  assert.equal(res.status, 200);
+  const data = await res.json();
+  assert.equal(data.totalGames, 2);
+  assert.equal(data.liveGames, 1);
+  assert.equal(data.finalGames, 1);
+  assert.equal(data.allFinal, false);
+  assert.equal(data.scorersById['8478402'], 2);
+  assert.equal(data.scorersByName['EDM:connor mcdavid'], 2);
+  assert.equal(data.scorersById['8479318'], undefined);
+});
