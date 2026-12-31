@@ -1,0 +1,16 @@
+{
+  "name": "PuckPulse — Tim Hortons NHL Hockey Challenge Pattern Picks",
+  "short_name": "PuckPulse",
+  "description": "Pattern-driven goal probability, post-goal repeat streaks, shot surges, and live injury alerts for Tim Hortons NHL Hockey Challenge.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f5f6f2",
+  "theme_color": "#0f1c2e",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

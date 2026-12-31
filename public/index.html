@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PuckPulse | Tim Hortons NHL Hockey Challenge Pattern Picks &amp; Injury Helper</title>
+  <meta name="description" content="Beat raw Goals/GP tables in Tim Hortons NHL Hockey Challenge. PuckPulse tracks post-goal repeat patterns, drought bounce-backs, shot surges, home/away splits, and live NHL injuries across Pick Lists 1, 2, and 3." />
+  <meta name="theme-color" content="#0f1c2e" />
+  <link rel="canonical" href="https://puckpulse.app/" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="PuckPulse | Tim Hortons NHL Hockey Challenge Pattern Picks" />
+  <meta property="og:description" content="Daily goal-scoring pattern engine for Tim Hortons NHL Hockey Challenge Pick Lists 1, 2, and 3 with live NHL injuries and zero sign-up." />
+  <meta property="og:url" content="https://puckpulse.app/" />
+  <meta name="twitter:card" content="summary" />
+
+  <link rel="preload" href="/assets/fonts/manrope-latin.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="preload" href="/assets/fonts/asta-sans-latin.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="preload" href="/assets/fonts/imbue-latin.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="stylesheet" href="/styles.css" />
+
+  <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "WebApplication",
+      "name": "PuckPulse",
+      "applicationCategory": "SportsApplication",
+      "operatingSystem": "Web",
+      "description": "Pattern-driven goal probability analyzer and injury tracker for the Tim Hortons NHL Hockey Challenge.",
+      "offers": {
+        "@type": "Offer",
+        "price": "0",
+        "priceCurrency": "CAD"
+      }
+    }
+  </script>
+</head>
+<body>
+  <a class="skip-link" href="#main-board">Skip to player picks</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="/" aria-label="PuckPulse Home">
+        <svg class="brand-mark" width="30" height="30" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+          <rect width="64" height="64" rx="14" fill="#182A43"/>
+          <ellipse cx="32" cy="41" rx="18" ry="7.5" fill="#0F1C2E" stroke="#EEF2F7" stroke-width="2.6"/>
+          <path d="M14 41v5.5c0 4.2 8.06 7.5 18 7.5s18-3.3 18-7.5V41" stroke="#EEF2F7" stroke-width="2.6"/>
+          <polyline points="13,27 23,27 28,13 35,33 40,20 44,27 51,27" stroke="#E0313F" stroke-width="3.8" stroke-linecap="round" stroke-linejoin="round"/>
+          <circle cx="40" cy="20" r="2.8" fill="#FFFFFF"/>
+        </svg>
+        <span class="brand-name">PuckPulse</span>
+      </a>
+
+      <div class="header-meta" aria-live="polite">
+        <span id="slate-date" class="meta-chip">Loading slate...</span>
+        <span id="slate-source" class="meta-chip meta-chip-muted">NHL API</span>
+      </div>
+
+      <nav class="header-actions" aria-label="Quick tools">
+        <button type="button" id="btn-paste-lists" class="btn-header">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>
+            <rect x="8" y="2" width="8" height="4" rx="1"/>
+          </svg>
+          <span>Paste Lists</span>
+        </button>
+
+        <button type="button" id="btn-refresh" class="btn-icon" aria-label="Refresh live picks" title="Refresh live picks">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
+            <polyline points="21 3 21 9 15 9"/>
+          </svg>
+        </button>
+
+        <button type="button" id="btn-theme" class="btn-icon" aria-label="Switch color theme" title="Toggle Arena Night mode">
+          <svg id="icon-moon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+          </svg>
+          <svg id="icon-sun" class="hidden" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="5"/>
+            <line x1="12" y1="1" x2="12" y2="3"/>
+            <line x1="12" y1="21" x2="12" y2="23"/>
+            <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/>
+            <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/>
+            <line x1="1" y1="12" x2="3" y2="12"/>
+            <line x1="21" y1="12" x2="23" y2="12"/>
+            <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/>
+            <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/>
+          </svg>
+        </button>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main-board" class="container main-content">
+    <!-- Top Decision Strip: Today's 3-Pick Ticket -->
+    <section class="ticket-band" aria-labelledby="page-title">
+      <div class="ticket-head">
+        <div>
+          <h1 id="page-title" class="page-title">Today’s Tims NHL Pattern Picks</h1>
+          <p id="slate-subtitle" class="page-sub">Ranked by 1+ goal probability, post-goal repeat streaks, shot surges, and live injury exclusions.</p>
+        </div>
+        <div class="ticket-cta-group">
+          <button type="button" id="btn-copy-ticket" class="btn-primary">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="9" y="9" width="13" height="13" rx="2"/>
+              <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+            </svg>
+            <span id="copy-ticket-label">Copy 3 Picks</span>
+          </button>
+          <button type="button" id="btn-reset-ticket" class="btn-ghost" title="Reset to PuckPulse Top Picks">Auto-Pick Top 3</button>
+        </div>
+      </div>
+
+      <div id="ticket-slots" class="ticket-slots" aria-label="Selected 3-player ticket">
+        <div class="ticket-slot skeleton-box"></div>
+        <div class="ticket-slot skeleton-box"></div>
+        <div class="ticket-slot skeleton-box"></div>
+      </div>
+    </section>
+
+    <!-- CLS-Safe Ad Slot 1 (Top Leaderboard) -->
+    <aside class="ad-slot ad-slot-top" aria-label="Advertisement" data-ad-position="top-banner">
+      <span class="ad-label">Advertisement</span>
+      <span class="ad-placeholder-note">Reserved 728×90 / 320×50 zero-CLS display slot</span>
+    </aside>
+
+    <!-- Source / Fallback Notice Banner (shown only when in fallback, custom, or sample mode) -->
+    <div id="source-banner" class="notice-banner hidden" role="status">
+      <div class="notice-text">
+        <strong id="source-banner-title"></strong>
+        <span id="source-banner-desc"></span>
+      </div>
+      <div class="notice-actions">
+        <button type="button" id="btn-banner-paste" class="btn-subtle">Paste Tim’s Lists</button>
+        <button type="button" id="btn-banner-live" class="btn-subtle hidden">Back to Live Feed</button>
+      </div>
+    </div>
+
+    <!-- Injury & Scratch Watch Collapsible Alert -->
+    <details id="injury-panel" class="injury-panel hidden" open>
+      <summary class="injury-summary">
+        <span class="injury-summary-left">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
+            <line x1="12" y1="9" x2="12" y2="13"/>
+            <line x1="12" y1="17" x2="12.01" y2="17"/>
+          </svg>
+          <span id="injury-summary-title">Injury &amp; Scratch Watch</span>
+        </span>
+        <span id="injury-count-badge" class="count-pill">0</span>
+      </summary>
+      <ul id="injury-list" class="injury-list"></ul>
+    </details>
+
+    <!-- Control Bar: Pick List Tabs + Sort + Filter -->
+    <section class="controls-bar" aria-label="List controls and filters">
+      <div class="list-tabs" role="tablist" aria-label="Tim Hortons Pick Lists">
+        <button type="button" role="tab" class="tab-btn active" data-list="1" aria-selected="true">Pick 1 <span class="tab-count" id="count-1">0</span></button>
+        <button type="button" role="tab" class="tab-btn" data-list="2" aria-selected="false">Pick 2 <span class="tab-count" id="count-2">0</span></button>
+        <button type="button" role="tab" class="tab-btn" data-list="3" aria-selected="false">Pick 3 <span class="tab-count" id="count-3">0</span></button>
+        <button type="button" role="tab" class="tab-btn tab-all" data-list="all" aria-selected="false">All 3</button>
+      </div>
+
+      <div class="filter-tools">
+        <label class="search-field">
+          <span class="sr-only">Filter players or teams</span>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="8"/>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+          </svg>
+          <input id="search-input" type="search" placeholder="Search player or team..." autocomplete="off" />
+        </label>
+
+        <label class="select-field">
+          <span class="field-label">Sort</span>
+          <select id="sort-select">
+            <option value="winProb">PuckPulse Win %</option>
+            <option value="patternDelta">Pattern Lift vs Base</option>
+            <option value="goalGameRate">Goal-Game %</option>
+            <option value="gpg">Goals / GP</option>
+            <option value="l5Shots">L5 Shots / GP</option>
+          </select>
+        </label>
+
+        <label class="toggle-field">
+          <input id="hide-out-toggle" type="checkbox" checked />
+          <span>Hide OUT</span>
+        </label>
+      </div>
+    </section>
+
+    <!-- Main Player Ledger Container -->
+    <section id="board-container" class="board-container" aria-live="polite">
+      <!-- Layout-matched skeleton rows shown on initial fetch -->
+      <div class="ledger-skeleton" aria-label="Loading player picks">
+        <div class="skeleton-row"></div>
+        <div class="skeleton-row"></div>
+        <div class="skeleton-row"></div>
+        <div class="skeleton-row"></div>
+        <div class="skeleton-row"></div>
+      </div>
+    </section>
+
+    <!-- CLS-Safe Ad Slot 2 (Mid-Page Inline) -->
+    <aside class="ad-slot ad-slot-mid" aria-label="Advertisement" data-ad-position="mid-inline">
+      <span class="ad-label">Advertisement</span>
+      <span class="ad-placeholder-note">Reserved responsive in-feed ad unit</span>
+    </aside>
+
+    <!-- Compact Methodology Reference -->
+    <section class="methodology" aria-labelledby="method-heading">
+      <h2 id="method-heading" class="section-heading">How PuckPulse Beats Naive Goals/GP Sorting</h2>
+      <div class="method-grid">
+        <div class="method-item">
+          <h3>Goal-Game Rate Over Hat Tricks</h3>
+          <p>In Tim’s Challenge, 1 goal wins the same as 3. We model the probability of scoring in a game rather than total goals per game skewed by multi-goal outbursts.</p>
+        </div>
+        <div class="method-item">
+          <h3>Post-Goal Repeat &amp; Bounce-Back</h3>
+          <p>For every player’s NHL log, we compute Empirical-Bayes-smoothed repeat scoring rates after a goal and rebound rates after 2+ scoreless games.</p>
+        </div>
+        <div class="method-item">
+          <h3>Shot Surges, Matchups &amp; Injury Gate</h3>
+          <p>Last-5 shots and ice time catch line promotions early. Opponent GAA, home/away splits, back-to-back fatigue, and live injury feeds filter out traps before lock.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-copy">
+        <p><strong>PuckPulse</strong> is an independent NHL stats and pattern tool and is not affiliated with Tim Hortons or the NHL.</p>
+        <p class="footer-sources">Data: NHL Official Stats API, ESPN NHL Injury Feed, and community daily list tracking. All times Eastern; game day rolls at 3:00 AM ET.</p>
+      </div>
+      <div class="footer-links">
+        <button type="button" id="btn-open-privacy" class="link-btn">Privacy &amp; Ad Disclosure</button>
+        <button type="button" id="btn-load-sample" class="link-btn">Sample Preview</button>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Mobile Sticky Ticket Bar -->
+  <div id="mobile-ticket-bar" class="mobile-ticket-bar" aria-label="Quick ticket actions">
+    <div class="mobile-ticket-summary">
+      <span id="mobile-ticket-text">Loading picks...</span>
+    </div>
+    <button type="button" id="btn-mobile-copy" class="btn-primary btn-compact">Copy 3 Picks</button>
+  </div>
+
+  <!-- Native Dialog: Paste Custom Tim Hortons Lists -->
+  <dialog id="paste-dialog" class="modal-dialog" closedby="any" aria-labelledby="paste-dialog-title">
+    <form id="paste-form" method="dialog" class="dialog-body">
+      <div class="dialog-head">
+        <h2 id="paste-dialog-title">Paste Today’s Tim Hortons Pick Lists</h2>
+        <button type="button" class="btn-close" data-close-dialog="paste-dialog" aria-label="Close dialog">&times;</button>
+      </div>
+      <p class="dialog-intro">Paste player names from the Tim Hortons app (one per line or comma-separated). PuckPulse matches today’s active NHL rosters, fetches official game logs, checks injuries, and ranks all 3 lists.</p>
+      <div class="paste-grid">
+        <label class="paste-field">
+          <span>Pick #1 Players</span>
+          <textarea id="input-list-1" rows="5" placeholder="Connor McDavid&#10;Leon Draisaitl&#10;Nathan MacKinnon"></textarea>
+        </label>
+        <label class="paste-field">
+          <span>Pick #2 Players</span>
+          <textarea id="input-list-2" rows="5" placeholder="Zach Hyman&#10;Elias Pettersson&#10;Jake Guentzel"></textarea>
+        </label>
+        <label class="paste-field">
+          <span>Pick #3 Players</span>
+          <textarea id="input-list-3" rows="5" placeholder="Matt Boldy&#10;Tim Stutzle&#10;Cale Makar"></textarea>
+        </label>
+      </div>
+      <p id="paste-error" class="form-error hidden" role="alert"></p>
+      <div class="dialog-footer">
+        <button type="button" class="btn-ghost" data-close-dialog="paste-dialog">Cancel</button>
+        <button type="submit" id="btn-analyze-custom" class="btn-primary">Analyze Custom Lists</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Native Dialog: Privacy & Ad Disclosure -->
+  <dialog id="privacy-dialog" class="modal-dialog" closedby="any" aria-labelledby="privacy-dialog-title">
+    <div class="dialog-body">
+      <div class="dialog-head">
+        <h2 id="privacy-dialog-title">Privacy, Cookies &amp; Ad Disclosure</h2>
+        <button type="button" class="btn-close" data-close-dialog="privacy-dialog" aria-label="Close dialog">&times;</button>
+      </div>
+      <div class="prose-block">
+        <p><strong>No account required:</strong> PuckPulse does not collect names, emails, or passwords. Your selected 3-player ticket and light/dark theme preference are stored strictly in your browser’s local storage.</p>
+        <p><strong>Self-hosted assets:</strong> All fonts are served directly from PuckPulse with zero third-party font requests.</p>
+        <p><strong>Advertising:</strong> PuckPulse is free to use and supported by display advertising. When ad partners are active, they may use cookies or device identifiers in accordance with applicable regional consent laws.</p>
+        <p><strong>Non-affiliation:</strong> PuckPulse is an independent sports analytics tool and is not endorsed by or affiliated with Tim Hortons, Restaurant Brands International, or the National Hockey League.</p>
+      </div>
+      <div class="dialog-footer">
+        <button type="button" class="btn-primary" data-close-dialog="privacy-dialog">Close</button>
+      </div>
+    </div>
+  </dialog>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
