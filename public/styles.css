@@ -298,12 +298,6 @@ body {
   text-wrap: pretty;
 }
 
-.ticket-actions {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
 .ticket-slots {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -863,6 +857,78 @@ body {
   flex-wrap: wrap;
 }
 
+/* Simple "How We Choose Our Top Picks" Section */
+.how-picks {
+  margin-top: 22px;
+  background: var(--white);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-md);
+  padding: 20px 22px;
+}
+
+.how-picks-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px 18px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+
+.how-picks-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: clamp(1.65rem, 3vw, 2rem);
+  font-weight: 700;
+  line-height: 1;
+  color: var(--ink);
+}
+
+.how-picks-intro {
+  margin: 0;
+  font-size: 0.86rem;
+  color: var(--ink-secondary);
+}
+
+.how-picks-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px 20px;
+}
+
+.how-picks-item {
+  border-top: 1px solid var(--hairline);
+  padding-top: 12px;
+}
+
+.how-picks-num {
+  display: block;
+  font-family: var(--font-display);
+  font-size: 1.45rem;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--red);
+  margin-bottom: 4px;
+}
+
+.how-picks-item h3 {
+  margin: 0 0 4px;
+  font-size: 0.9rem;
+  font-weight: 800;
+  color: var(--ink);
+}
+
+.how-picks-item p {
+  margin: 0;
+  font-size: 0.82rem;
+  line-height: 1.45;
+  color: var(--ink-secondary);
+  text-wrap: pretty;
+}
+
 /* Footer */
 .site-footer {
   border-top: 1px solid var(--hairline);
@@ -1039,6 +1105,10 @@ body {
   .paste-grid {
     grid-template-columns: 1fr;
   }
+
+  .how-picks-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 680px) {
@@ -1056,16 +1126,17 @@ body {
     padding: 10px 14px;
   }
 
-  .ticket-actions {
-    width: 100%;
-  }
-
-  .ticket-actions .btn-primary {
-    flex: 1;
-  }
-
   .ad-slot-top {
     min-height: 54px;
+  }
+
+  .how-picks {
+    padding: 16px;
+  }
+
+  .how-picks-list {
+    grid-template-columns: 1fr;
+    gap: 12px;
   }
 
   .mobile-ticket-bar {
@@ -1076,26 +1147,20 @@ body {
     z-index: 35;
     display: flex;
     align-items: center;
-    justify-content: space-between;
+    justify-content: center;
     gap: 10px;
-    padding: 10px 14px;
+    padding: 12px 14px;
     background: var(--white);
     border-top: 2px solid var(--red);
     color: var(--ink);
   }
 
   .mobile-ticket-summary {
-    font-size: 0.82rem;
+    font-size: 0.84rem;
     font-weight: 700;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-  }
-
-  .btn-compact {
-    min-height: 40px;
-    padding: 0 14px;
-    flex-shrink: 0;
   }
 }
 

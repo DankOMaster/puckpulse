@@ -27,14 +27,35 @@ async function fetchJson(url, fetcher = fetch, timeoutMs = 8000) {
   }
 }
 
+function shiftDateStr(dateStr, deltaDays) {
+  const ts = Date.parse(`${dateStr}T12:00:00Z`);
+  if (!Number.isFinite(ts)) return null;
+  return new Date(ts + deltaDays * 86400000).toISOString().slice(0, 10);
+}
+
 /**
- * Fetch today's NHL games and build a team -> matchup lookup map.
+ * Fetch today's NHL games (plus yesterday's games in the same single gameWeek call)
+ * to build a team -> matchup lookup map including opponent back-to-back fatigue.
  */
 export async function fetchNhlSchedule(dateStr = getHockeyDayET(), fetcher = fetch) {
-  const data = await fetchJson(`${NHL_WEB_BASE}/schedule/${dateStr}`, fetcher);
+  const yesterdayStr = shiftDateStr(dateStr, -1);
+  // Requesting /schedule/{yesterday} returns yesterday + today + next 5 days in ONE subrequest.
+  const requestDate = yesterdayStr || dateStr;
+  const data = await fetchJson(`${NHL_WEB_BASE}/schedule/${requestDate}`, fetcher);
   const gameWeek = Array.isArray(data?.gameWeek) ? data.gameWeek : [];
   const todayBlock = gameWeek.find((d) => d?.date === dateStr) || gameWeek[0] || null;
+  const yesterdayBlock = yesterdayStr
+    ? gameWeek.find((d) => d?.date === yesterdayStr) || null
+    : null;
   const rawGames = Array.isArray(todayBlock?.games) ? todayBlock.games : [];
+
+  const teamsPlayedYesterday = new Set();
+  for (const g of Array.isArray(yesterdayBlock?.games) ? yesterdayBlock.games : []) {
+    const h = normalizeTeamAbbrev(g?.homeTeam?.abbrev || '');
+    const a = normalizeTeamAbbrev(g?.awayTeam?.abbrev || '');
+    if (h) teamsPlayedYesterday.add(h);
+    if (a) teamsPlayedYesterday.add(a);
+  }
 
   const games = [];
   const teamMatchups = new Map();
@@ -63,6 +84,8 @@ export async function fetchNhlSchedule(dateStr = getHockeyDayET(), fetcher = fet
       homeAway: 'HOME',
       startTimeUTC: gameSummary.startTimeUTC,
       gameState: gameSummary.gameState,
+      teamBackToBack: teamsPlayedYesterday.has(home),
+      opponentBackToBack: teamsPlayedYesterday.has(away),
     });
 
     teamMatchups.set(away, {
@@ -72,6 +95,8 @@ export async function fetchNhlSchedule(dateStr = getHockeyDayET(), fetcher = fet
       homeAway: 'AWAY',
       startTimeUTC: gameSummary.startTimeUTC,
       gameState: gameSummary.gameState,
+      teamBackToBack: teamsPlayedYesterday.has(away),
+      opponentBackToBack: teamsPlayedYesterday.has(home),
     });
   }
 
@@ -92,7 +117,7 @@ export async function fetchNhlSchedule(dateStr = getHockeyDayET(), fetcher = fet
 }
 
 /**
- * Fetch NHL standings and calculate Goals Against per Game (GAA) per team + league average.
+ * Fetch NHL standings and calculate overall + home/road GAA and Goals For per Game.
  */
 export async function fetchTeamGaaMap(fetcher = fetch) {
   const data = await fetchJson(`${NHL_WEB_BASE}/standings/now`, fetcher);
@@ -100,6 +125,7 @@ export async function fetchTeamGaaMap(fetcher = fetch) {
 
   const teamGaa = new Map();
   let totalGa = 0;
+  let totalGf = 0;
   let totalGp = 0;
 
   for (const row of standings) {
@@ -108,23 +134,38 @@ export async function fetchTeamGaaMap(fetcher = fetch) {
     );
     const gp = Number(row?.gamesPlayed) || 0;
     const ga = Number(row?.goalAgainst) || 0;
+    const gf = Number(row?.goalFor) || 0;
     if (!abbrev || gp <= 0) continue;
 
-    const gaa = Number((ga / gp).toFixed(2));
+    const gaa = ga / gp;
+    const gfPerGame = gf / gp;
+    const hGp = Number(row?.homeGamesPlayed) || 0;
+    const rGp = Number(row?.roadGamesPlayed) || 0;
+    const hGa = Number(row?.homeGoalsAgainst) || 0;
+    const rGa = Number(row?.roadGoalsAgainst) || 0;
+
+    // Empirical-Bayes shrink home/road GAA toward overall team GAA for small-sample stability
+    const homeGaa = hGp > 0 ? (hGa + 12 * gaa) / (hGp + 12) : gaa;
+    const roadGaa = rGp > 0 ? (rGa + 12 * gaa) / (rGp + 12) : gaa;
+
     teamGaa.set(abbrev, {
       abbrev,
       gamesPlayed: gp,
       goalsAgainst: ga,
-      gaa,
-      goalsForPerGame: Number(((Number(row?.goalFor) || 0) / gp).toFixed(2)),
+      gaa: Number(gaa.toFixed(2)),
+      homeGaa: Number(homeGaa.toFixed(2)),
+      roadGaa: Number(roadGaa.toFixed(2)),
+      goalsForPerGame: Number(gfPerGame.toFixed(2)),
     });
     totalGa += ga;
+    totalGf += gf;
     totalGp += gp;
   }
 
   const leagueAvgGaa = totalGp > 0 ? Number((totalGa / totalGp).toFixed(2)) : 3.05;
+  const leagueAvgGf = totalGp > 0 ? Number((totalGf / totalGp).toFixed(2)) : 3.05;
 
-  return { teamGaa, leagueAvgGaa };
+  return { teamGaa, leagueAvgGaa, leagueAvgGf };
 }
 
 /**
@@ -150,6 +191,7 @@ export function normalizeGameLogEntry(raw, fallbackSeason = null) {
     shots,
     toiSeconds,
     ppGoals: Number(raw?.powerPlayGoals) || 0,
+    ppPoints: Number(raw?.powerPlayPoints) || 0,
     shifts: Number(raw?.shifts) || 0,
   };
 }

@@ -23,7 +23,6 @@ const els = {
   injuryList: document.getElementById('injury-list'),
   boardContainer: document.getElementById('board-container'),
   hideOutToggle: document.getElementById('hide-out-toggle'),
-  copyLabel: document.getElementById('copy-ticket-label'),
   mobileTicketText: document.getElementById('mobile-ticket-text'),
   privacyDialog: document.getElementById('privacy-dialog'),
 };
@@ -150,12 +149,10 @@ function renderAll() {
     ? `${b.date} · Off-Day`
     : `${b.date} · ${gameCount} ${gameCount === 1 ? 'Game' : 'Games'}`;
 
-  const ticketActions = document.querySelector('.ticket-actions');
   const toolbar = document.querySelector('.board-toolbar');
   const mobileBar = document.getElementById('mobile-ticket-bar');
 
   els.ticketSlots.classList.toggle('hidden', Boolean(b.noGamesToday));
-  ticketActions?.classList.toggle('hidden', Boolean(b.noGamesToday));
   toolbar?.classList.toggle('hidden', Boolean(b.noGamesToday));
   mobileBar?.classList.toggle('hidden', Boolean(b.noGamesToday));
 
@@ -266,7 +263,7 @@ function renderWhyDrawer(p) {
         ${bullets.map((line) => `<li>${esc(line)}</li>`).join('')}
       </ul>
       <div class="why-foot">
-        <span>Season G/GP: ${p.stats.goalsPerGame.toFixed(2)} · Model: ${pct(p.winProbability)}</span>
+        <span>G/GP: ${p.stats.goalsPerGame.toFixed(2)}${p.stats.shotsPer60 ? ` · ${p.stats.shotsPer60.toFixed(1)} SOG/60` : ''}${p.stats.ewmaToi ? ` · TOI ${esc(p.stats.ewmaToi)}` : ''}</span>
         ${p.nhlUrl ? `<a href="${esc(p.nhlUrl)}" target="_blank" rel="noopener noreferrer">NHL Stats</a>` : ''}
       </div>
     </div>
@@ -417,25 +414,6 @@ function setMobileTab(numStr) {
   renderBoard();
 }
 
-async function copyTicket() {
-  const lines = [1, 2, 3].map((n) => {
-    const p = state.selectedTicket[n];
-    return p ? `Pick #${n}: ${p.name} (${p.team}) — ${pct(p.winProbability)}` : `Pick #${n}: —`;
-  });
-  const text = `PuckPulse Picks (${state.board?.date || 'Today'})\n${lines.join('\n')}`;
-  try {
-    await navigator.clipboard.writeText(text);
-    els.copyLabel.textContent = 'Copied!';
-    document.getElementById('btn-mobile-copy').textContent = 'Copied!';
-    setTimeout(() => {
-      els.copyLabel.textContent = 'Copy 3 Picks';
-      document.getElementById('btn-mobile-copy').textContent = 'Copy 3 Picks';
-    }, 1800);
-  } catch {
-    window.prompt('Copy your 3 picks:', text);
-  }
-}
-
 function bindEvents() {
   document.querySelectorAll('.tab-btn').forEach((btn) => {
     btn.addEventListener('click', () => setMobileTab(btn.getAttribute('data-list')));
@@ -443,16 +421,6 @@ function bindEvents() {
 
   els.hideOutToggle.addEventListener('change', (e) => {
     state.hideOut = e.target.checked;
-    renderBoard();
-  });
-
-  document.getElementById('btn-copy-ticket').addEventListener('click', copyTicket);
-  document.getElementById('btn-mobile-copy').addEventListener('click', copyTicket);
-
-  document.getElementById('btn-reset-ticket').addEventListener('click', () => {
-    if (!state.board) return;
-    syncTicketFromBoard(state.board, true);
-    renderTicketStrip();
     renderBoard();
   });
 

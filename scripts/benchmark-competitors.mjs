@@ -14,40 +14,59 @@ const ALL_NHL_TEAMS = [
 ];
 
 async function fetchSeasonStandingsGaa(seasonId) {
-  // For 2026-27 use current standings; for 2025-26 use final regular-season date (2026-04-20)
+  // For 2026-27 use current standings; for prior seasons use final regular-season date
   const url =
     seasonId === '20262027'
       ? 'https://api-web.nhle.com/v1/standings/now'
-      : 'https://api-web.nhle.com/v1/standings/2026-04-20';
+      : seasonId === '20242025'
+        ? 'https://api-web.nhle.com/v1/standings/2025-04-17'
+        : 'https://api-web.nhle.com/v1/standings/2026-04-17';
   try {
     const res = await fetch(url, { headers: { Accept: 'application/json' } });
-    if (!res.ok) return { teamGaa: new Map(), leagueAvgGaa: 3.05 };
+    if (!res.ok) return { teamGaa: new Map(), leagueAvgGaa: 3.05, leagueAvgGf: 3.05 };
     const data = await res.json();
     const rows = Array.isArray(data?.standings) ? data.standings : [];
     const teamGaa = new Map();
     let totalGa = 0;
+    let totalGf = 0;
     let totalGp = 0;
     for (const r of rows) {
       const abbrev = r?.teamAbbrev?.default || r?.teamAbbrev || '';
       const gp = Number(r?.gamesPlayed) || 0;
       const ga = Number(r?.goalAgainst) || 0;
+      const gf = Number(r?.goalFor) || 0;
       if (!abbrev || gp <= 0) continue;
-      teamGaa.set(abbrev, { gaa: Number((ga / gp).toFixed(2)) });
+      const gaa = ga / gp;
+      const hGp = Number(r?.homeGamesPlayed) || 0;
+      const rGp = Number(r?.roadGamesPlayed) || 0;
+      const hGa = Number(r?.homeGoalsAgainst) || 0;
+      const rGa = Number(r?.roadGoalsAgainst) || 0;
+      const homeGaa = hGp > 0 ? (hGa + 12 * gaa) / (hGp + 12) : gaa;
+      const roadGaa = rGp > 0 ? (rGa + 12 * gaa) / (rGp + 12) : gaa;
+      teamGaa.set(abbrev, {
+        gaa: Number(gaa.toFixed(2)),
+        homeGaa: Number(homeGaa.toFixed(2)),
+        roadGaa: Number(roadGaa.toFixed(2)),
+        goalsForPerGame: Number((gf / gp).toFixed(2)),
+      });
       totalGa += ga;
+      totalGf += gf;
       totalGp += gp;
     }
     return {
       teamGaa,
       leagueAvgGaa: totalGp > 0 ? Number((totalGa / totalGp).toFixed(2)) : 3.05,
+      leagueAvgGf: totalGp > 0 ? Number((totalGf / totalGp).toFixed(2)) : 3.05,
     };
   } catch {
-    return { teamGaa: new Map(), leagueAvgGaa: 3.05 };
+    return { teamGaa: new Map(), leagueAvgGaa: 3.05, leagueAvgGf: 3.05 };
   }
 }
 
 async function fetchSeasonData(seasonId, selectedPlayers) {
   const gaaData = await fetchSeasonStandingsGaa(seasonId);
   const byDate = new Map();
+  const teamDates = new Set();
   let loadedPlayers = 0;
 
   await mapWithConcurrency(selectedPlayers, 10, async (s) => {
@@ -58,6 +77,10 @@ async function fetchSeasonData(seasonId, selectedPlayers) {
       });
       if (gameLog.length < 18) return;
       loadedPlayers++;
+      for (const g of gameLog) {
+        if (s.team && g.gameDate) teamDates.add(`${s.team}:${g.gameDate}`);
+        if (g.opponent && g.gameDate) teamDates.add(`${g.opponent}:${g.gameDate}`);
+      }
       for (let i = 12; i < gameLog.length; i++) {
         const g = gameLog[i];
         const bucket = byDate.get(g.gameDate) || [];
@@ -69,10 +92,14 @@ async function fetchSeasonData(seasonId, selectedPlayers) {
     }
   });
 
-  return { seasonId, loadedPlayers, byDate, gaaData };
+  return { seasonId, loadedPlayers, byDate, gaaData, teamDates };
 }
 
-function evaluateSeason({ seasonId, loadedPlayers, byDate, gaaData }, weights = DEFAULT_WEIGHTS) {
+function prevDateStr(dateStr) {
+  return new Date(Date.parse(`${dateStr}T12:00:00Z`) - 86400000).toISOString().slice(0, 10);
+}
+
+function evaluateSeason({ seasonId, loadedPlayers, byDate, gaaData, teamDates }, weights = DEFAULT_WEIGHTS) {
   const makeStats = () => ({
     slates: 0,
     predictions: 0,
@@ -100,6 +127,16 @@ function evaluateSeason({ seasonId, loadedPlayers, byDate, gaaData }, weights = 
 
     const evaluated = dayCandidates.map(({ player, target, prior }) => {
       const oppInfo = gaaData.teamGaa.get(target.opponent);
+      const ownInfo = gaaData.teamGaa.get(player.team);
+      const oppVenueGaa = oppInfo
+        ? target.homeAway === 'HOME'
+          ? oppInfo.roadGaa ?? oppInfo.gaa
+          : target.homeAway === 'AWAY'
+            ? oppInfo.homeGaa ?? oppInfo.gaa
+            : oppInfo.gaa
+        : null;
+      const oppB2B = teamDates?.has?.(`${target.opponent}:${prevDateStr(target.gameDate)}`) || false;
+
       const analysis = analyzePlayerPatterns({
         gameLog: prior,
         position: player.position,
@@ -109,7 +146,11 @@ function evaluateSeason({ seasonId, loadedPlayers, byDate, gaaData }, weights = 
           homeAway: target.homeAway,
         },
         opponentGaa: oppInfo?.gaa ?? null,
+        opponentVenueGaa: oppVenueGaa,
         leagueAvgGaa: gaaData.leagueAvgGaa,
+        teamGfPerGame: ownInfo?.goalsForPerGame ?? null,
+        leagueAvgGf: gaaData.leagueAvgGf ?? gaaData.leagueAvgGaa,
+        opponentBackToBack: oppB2B,
         todayDate: target.gameDate,
         weights,
       });

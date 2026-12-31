@@ -204,3 +204,54 @@ test('Walk-forward backtest outperforms naive G/GP on pattern-driven synthetic s
   );
   assert.ok(bt.patternBrier < bt.naiveBrier);
 });
+
+test('V5 Shots/60 separates active trigger-shooters from PK-inflated TOI skaters', () => {
+  const sameGoals = [1, 0, 0, 1, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 1, 0];
+  // Shooter: 3.5 shots/G in 17:00 TOI (~12.4 shots/60)
+  const sniper = analyzePlayerPatterns({
+    gameLog: makeLog(sameGoals, {
+      shots: sameGoals.map((_, i) => (i % 2 === 0 ? 4 : 3)),
+      toi: sameGoals.map(() => 1020),
+    }),
+  });
+  // PK Grinder: 1.5 shots/G in 19:00 TOI (~4.7 shots/60)
+  const grinder = analyzePlayerPatterns({
+    gameLog: makeLog(sameGoals, {
+      shots: sameGoals.map((_, i) => (i % 2 === 0 ? 2 : 1)),
+      toi: sameGoals.map(() => 1140),
+    }),
+  });
+
+  assert.ok(sniper.stats.shotsPer60 > grinder.stats.shotsPer60);
+  assert.ok(
+    sniper.winProbability > grinder.winProbability,
+    `Sniper (${sniper.winProbability}) should outrank PK grinder (${grinder.winProbability})`
+  );
+});
+
+test('V5 Opponent Back-to-Back and Venue-Adjusted GAA lift win probability cleanly', () => {
+  const baseLog = makeLog([1, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 1]);
+
+  const restedTight = analyzePlayerPatterns({
+    gameLog: baseLog,
+    matchup: { gameDate: '2026-12-31', opponent: 'CAR', homeAway: 'HOME' },
+    opponentVenueGaa: 2.35,
+    teamGfPerGame: 2.75,
+    opponentBackToBack: false,
+  });
+
+  const tiredLeaky = analyzePlayerPatterns({
+    gameLog: baseLog,
+    matchup: { gameDate: '2026-12-31', opponent: 'SJS', homeAway: 'HOME' },
+    opponentVenueGaa: 3.75,
+    teamGfPerGame: 3.55,
+    opponentBackToBack: true,
+  });
+
+  assert.ok(
+    tiredLeaky.winProbability > restedTight.winProbability + 0.05,
+    `Expected tired leaky matchup (${tiredLeaky.winProbability}) > rested tight (${restedTight.winProbability})`
+  );
+  assert.ok(tiredLeaky.signals.some((s) => s.code === 'OPP_BACK_TO_BACK'));
+  assert.equal(tiredLeaky.patterns.isOppBackToBack, true);
+});

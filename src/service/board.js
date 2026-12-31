@@ -27,7 +27,11 @@ export async function buildDailyBoard({
   // Step 1: Parallel fetch schedule, opponent GAA standings, and live ESPN injuries
   const [schedule, gaaData, injuryIndex] = await Promise.all([
     fetchNhlSchedule(date, fetcher),
-    fetchTeamGaaMap(fetcher).catch(() => ({ teamGaa: new Map(), leagueAvgGaa: 3.05 })),
+    fetchTeamGaaMap(fetcher).catch(() => ({
+      teamGaa: new Map(),
+      leagueAvgGaa: 3.05,
+      leagueAvgGf: 3.05,
+    })),
     fetchNhlInjuries(fetcher),
   ]);
 
@@ -96,6 +100,15 @@ export async function buildDailyBoard({
       const gameLog = logBundle?.gameLog || [];
       const matchup = schedule.teamMatchups.get(entry.team) || null;
       const oppInfo = matchup?.opponent ? gaaData.teamGaa.get(matchup.opponent) : null;
+      const ownTeamInfo = entry.team ? gaaData.teamGaa.get(entry.team) : null;
+      // When player is HOME, opponent is playing on the ROAD (and vice versa)
+      const opponentVenueGaa = oppInfo
+        ? matchup?.homeAway === 'HOME'
+          ? oppInfo.roadGaa ?? oppInfo.gaa
+          : matchup?.homeAway === 'AWAY'
+            ? oppInfo.homeGaa ?? oppInfo.gaa
+            : oppInfo.gaa
+        : null;
 
       const injury = resolvePlayerInjury({
         playerName: entry.name,
@@ -111,7 +124,12 @@ export async function buildDailyBoard({
         position: entry.position,
         matchup,
         opponentGaa: oppInfo?.gaa ?? null,
+        opponentVenueGaa,
         leagueAvgGaa: gaaData.leagueAvgGaa,
+        teamGfPerGame: ownTeamInfo?.goalsForPerGame ?? null,
+        leagueAvgGf: gaaData.leagueAvgGf ?? gaaData.leagueAvgGaa,
+        opponentBackToBack: Boolean(matchup?.opponentBackToBack),
+        teamBackToBack: Boolean(matchup?.teamBackToBack),
         injury,
         evLine: entry.evLine,
         ppLine: entry.ppLine,

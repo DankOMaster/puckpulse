@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>PuckPulse | Simple Tim Hortons NHL Hockey Challenge Pattern Picks</title>
-  <meta name="description" content="Pick your 3 Tim Hortons NHL Hockey Challenge scorers in seconds. Powered by shot-regressed goal probability, post-goal repeat streaks, bounce-back patterns, and live NHL injury exclusions." />
+  <meta name="description" content="Pick your 3 Tim Hortons NHL Hockey Challenge scorers in seconds. Ranked by shot rate per 60, recent ice time, home/road matchups, opponent rest, and live NHL injury exclusions." />
   <meta name="theme-color" content="#c8102e" />
   <link rel="canonical" href="https://puckpulse.app/" />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
@@ -71,17 +71,7 @@
       <div class="ticket-header">
         <div>
           <h1 id="page-title" class="page-title">Today’s Best 3 Picks</h1>
-          <p class="page-sub">Ranked automatically by real scoring patterns, shot pace, matchups, and live injury checks.</p>
-        </div>
-        <div class="ticket-actions">
-          <button type="button" id="btn-copy-ticket" class="btn-primary">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <rect x="9" y="9" width="13" height="13" rx="2"/>
-              <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
-            </svg>
-            <span id="copy-ticket-label">Copy 3 Picks</span>
-          </button>
-          <button type="button" id="btn-reset-ticket" class="btn-text">Reset to #1s</button>
+          <p class="page-sub">Built to keep your streak alive—ranked by real shot rate, recent ice time, matchups, and live injury checks.</p>
         </div>
       </div>
 
@@ -92,8 +82,8 @@
       </div>
 
       <p class="proof-strip">
-        <span class="proof-badge">Verified</span>
-        Backtested on <strong>13,725 NHL games (2025–27)</strong>: PuckPulse picks kept streaks alive <strong>74.9%</strong> of nights, beat Goals/GP tables by <strong>+4.0%</strong> across all 3 lists (<strong>37.7%</strong> vs 33.7%), and hit <strong>2× more 3-for-3 sweeps</strong> (11 vs 5).
+        <span class="proof-badge">Why our picks</span>
+        In <strong>13,725 real NHL games (2025–27)</strong>, our top 3 picks kept streaks alive <strong>78.1%</strong> of nights, hit <strong>41.4%</strong> across all 3 lists (<strong>+7.7%</strong> over Goals/GP tables), and landed <strong>3× more 3-for-3 sweeps</strong> (15 vs 5).
       </p>
     </section>
 
@@ -139,6 +129,36 @@
       <div class="pick-column skeleton-col"></div>
     </section>
 
+    <!-- Simple, Short Explanation of How Top Picks Are Chosen -->
+    <section class="how-picks" aria-labelledby="how-picks-title">
+      <div class="how-picks-head">
+        <h2 id="how-picks-title" class="how-picks-title">How We Choose Our Top Picks</h2>
+        <p class="how-picks-intro">Every player is ranked from official NHL game logs—no guesswork and no raw Goals/GP traps.</p>
+      </div>
+      <ol class="how-picks-list">
+        <li class="how-picks-item">
+          <span class="how-picks-num" aria-hidden="true">01</span>
+          <h3>Shot rate &amp; recent minutes</h3>
+          <p>We weight recent ice time and shots per 60 minutes, spotting top-line and power-play shooters before season averages catch up.</p>
+        </li>
+        <li class="how-picks-item">
+          <span class="how-picks-num" aria-hidden="true">02</span>
+          <h3>Consistent 1-goal games</h3>
+          <p>One goal wins the same as a hat trick, so we favor players who score in more separate games over streaky multi-goal spikes.</p>
+        </li>
+        <li class="how-picks-item">
+          <span class="how-picks-num" aria-hidden="true">03</span>
+          <h3>Matchups &amp; back-to-backs</h3>
+          <p>We adjust for how many goals each opponent allows at home or on the road, team scoring pace, and tired back-to-back defenses.</p>
+        </li>
+        <li class="how-picks-item">
+          <span class="how-picks-num" aria-hidden="true">04</span>
+          <h3>Live injury filter</h3>
+          <p>Players listed Out, on IR, or recently inactive are automatically dropped from the top of every list before puck drop.</p>
+        </li>
+      </ol>
+    </section>
+
     <!-- CLS-Safe Mid-Page Ad Slot -->
     <aside class="ad-slot ad-slot-mid" aria-label="Advertisement" data-ad-position="bottom-banner">
       <span class="ad-label">Advertisement</span>
@@ -147,7 +167,7 @@
 
   <footer class="site-footer">
     <div class="container footer-inner">
-      <p><strong>PuckPulse</strong> ranks players using official NHL game logs, shot-regressed goal odds, streak/bounce-back patterns, and live ESPN injuries. Not affiliated with Tim Hortons or the NHL.</p>
+      <p><strong>PuckPulse</strong> ranks players using official NHL game logs, shot rate, recent ice time, home/road matchups, rest, and live ESPN injuries. Not affiliated with Tim Hortons or the NHL.</p>
       <div class="footer-links">
         <button type="button" id="btn-open-privacy" class="btn-text">Privacy &amp; Ads</button>
       </div>
@@ -157,7 +177,6 @@
   <!-- Mobile Sticky Bottom Bar -->
   <div id="mobile-ticket-bar" class="mobile-ticket-bar" aria-label="Your selected picks">
     <span id="mobile-ticket-text" class="mobile-ticket-summary">Loading picks...</span>
-    <button type="button" id="btn-mobile-copy" class="btn-primary btn-compact">Copy 3 Picks</button>
   </div>
 
   <!-- Native Dialog: Privacy & Ad Disclosure -->

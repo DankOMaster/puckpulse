@@ -173,7 +173,7 @@ function validateManualPayload(body) {
 }
 
 function boardCacheKeyUrl(date, mode) {
-  return `https://puckpulse.cache/v6/api/board?date=${date}&mode=${mode}`;
+  return `https://puckpulse.cache/v7/api/board?date=${date}&mode=${mode}`;
 }
 
 function publishedListsKvKey(date) {

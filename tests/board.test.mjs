@@ -13,6 +13,16 @@ function createMockFetcher() {
         JSON.stringify({
           gameWeek: [
             {
+              date: '2026-12-30',
+              games: [
+                {
+                  id: 2026020499,
+                  homeTeam: { abbrev: 'TOR' },
+                  awayTeam: { abbrev: 'MTL' },
+                },
+              ],
+            },
+            {
               date: '2026-12-31',
               games: [
                 {
@@ -133,6 +143,7 @@ test('buildDailyBoard excludes OUT injured stars from top recommendation and emi
 
   // Matthews is OUT on ESPN injuries -> must rank below healthy McDavid with 0% winProb
   assert.equal(board.lists[1][0].name, 'Connor McDavid');
+  assert.equal(board.lists[1][0].patterns.isOppBackToBack, true);
   assert.equal(board.lists[1][1].name, 'Auston Matthews');
   assert.equal(board.lists[1][1].injury.severity, 'OUT');
   assert.equal(board.lists[1][1].winProbability, 0);
