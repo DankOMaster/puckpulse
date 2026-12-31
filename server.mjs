@@ -43,8 +43,14 @@ async function serveStatic(pathname) {
     return new Response('Forbidden', { status: 403 });
   }
   try {
-    const stat = await fs.stat(resolved);
-    const target = stat.isDirectory() ? path.join(resolved, 'index.html') : resolved;
+    let target = resolved;
+    try {
+      const stat = await fs.stat(resolved);
+      if (stat.isDirectory()) target = path.join(resolved, 'index.html');
+    } catch {
+      target = `${resolved}.html`;
+      await fs.stat(target);
+    }
     const ext = path.extname(target).toLowerCase();
     const content = await fs.readFile(target);
     const cacheControl =
@@ -86,12 +92,7 @@ const server = http.createServer(async (req, res) => {
       BOARD_CACHE_TTL_SECONDS: process.env.BOARD_CACHE_TTL_SECONDS || '300',
       LIST_PROVIDER: process.env.LIST_PROVIDER || 'auto',
       PUCKPULSE_OFFLINE_DEMO: process.env.PUCKPULSE_OFFLINE_DEMO || '0',
-      TIMS_FEED_URL: process.env.TIMS_FEED_URL || '',
-      TIMS_AUTH_HEADER: process.env.TIMS_AUTH_HEADER || '',
-      TIMS_COOKIE: process.env.TIMS_COOKIE || '',
-      TIMS_REQUEST_METHOD: process.env.TIMS_REQUEST_METHOD || 'GET',
-      TIMS_REQUEST_BODY: process.env.TIMS_REQUEST_BODY || '',
-      TIMS_EXTRA_HEADERS_JSON: process.env.TIMS_EXTRA_HEADERS_JSON || '',
+      ADMIN_PASSWORD: process.env.ADMIN_PASSWORD || '',
       PUCKPULSE_KV: localKv,
       ASSETS: {
         fetch: (r) => serveStatic(new URL(r.url).pathname),
