@@ -1,6 +1,6 @@
 /**
  * PuckPulse Client Application — Minimal White & Red 3-List Pick Board
- * Zero sign-up, zero clutter, instant pattern picks for Pick #1, #2, and #3.
+ * Automatic daily picks, zero sign-up, zero clutter.
  */
 
 const STORAGE_TICKET = 'puckpulse_ticket_v2';
@@ -17,10 +17,6 @@ const state = {
 const els = {
   slateDate: document.getElementById('slate-date'),
   ticketSlots: document.getElementById('ticket-slots'),
-  sourceBanner: document.getElementById('source-banner'),
-  sourceBannerTitle: document.getElementById('source-banner-title'),
-  sourceBannerDesc: document.getElementById('source-banner-desc'),
-  btnBannerLive: document.getElementById('btn-banner-live'),
   injuryPanel: document.getElementById('injury-panel'),
   injurySummaryTitle: document.getElementById('injury-summary-title'),
   injuryCountBadge: document.getElementById('injury-count-badge'),
@@ -29,9 +25,6 @@ const els = {
   hideOutToggle: document.getElementById('hide-out-toggle'),
   copyLabel: document.getElementById('copy-ticket-label'),
   mobileTicketText: document.getElementById('mobile-ticket-text'),
-  pasteDialog: document.getElementById('paste-dialog'),
-  pasteForm: document.getElementById('paste-form'),
-  pasteError: document.getElementById('paste-error'),
   privacyDialog: document.getElementById('privacy-dialog'),
 };
 
@@ -102,12 +95,11 @@ function syncTicketFromBoard(board, forceTop = false) {
 }
 
 /* ---- API Fetching ---- */
-async function fetchBoard({ sample = false } = {}) {
+async function fetchBoard() {
   state.error = null;
   renderSkeleton();
   try {
-    const url = sample ? '/api/board?preview=sample' : '/api/board';
-    const res = await fetch(url, { headers: { Accept: 'application/json' } });
+    const res = await fetch('/api/board', { headers: { Accept: 'application/json' } });
     const data = await res.json();
     if (!res.ok) throw new Error(data?.error || `Server error (${res.status})`);
     state.board = data;
@@ -116,32 +108,6 @@ async function fetchBoard({ sample = false } = {}) {
   } catch (err) {
     state.error = err?.message || 'Unable to reach live NHL data right now.';
     renderError();
-  }
-}
-
-async function submitCustomLists(payload) {
-  els.pasteError.classList.add('hidden');
-  const btn = document.getElementById('btn-analyze-custom');
-  btn.disabled = true;
-  btn.textContent = 'Ranking Lists...';
-  try {
-    const res = await fetch('/api/custom-board', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data?.error || 'Could not rank custom lists.');
-    state.board = data;
-    syncTicketFromBoard(data, true);
-    els.pasteDialog.close();
-    renderAll();
-  } catch (err) {
-    els.pasteError.textContent = err?.message || 'Failed to rank custom lists.';
-    els.pasteError.classList.remove('hidden');
-  } finally {
-    btn.disabled = false;
-    btn.textContent = 'Rank My Lists';
   }
 }
 
@@ -166,17 +132,13 @@ function renderError() {
   els.boardContainer.innerHTML = `
     <div class="empty-state">
       <h2>Could Not Load Today’s Picks</h2>
-      <p>${esc(state.error)} Retry live sync or paste today’s Tim Hortons player lists directly.</p>
+      <p>${esc(state.error)}</p>
       <div class="empty-actions">
         <button type="button" class="btn-primary" id="err-retry">Try Again</button>
-        <button type="button" class="btn-outline" id="err-paste">Paste Lists</button>
-        <button type="button" class="btn-outline" id="err-sample">Sample Preview</button>
       </div>
     </div>
   `;
   document.getElementById('err-retry')?.addEventListener('click', () => fetchBoard());
-  document.getElementById('err-paste')?.addEventListener('click', () => els.pasteDialog.showModal());
-  document.getElementById('err-sample')?.addEventListener('click', () => fetchBoard({ sample: true }));
 }
 
 function renderAll() {
@@ -185,25 +147,6 @@ function renderAll() {
 
   const gameCount = Array.isArray(b.games) ? b.games.length : 0;
   els.slateDate.textContent = `${b.date} · ${gameCount} ${gameCount === 1 ? 'Game' : 'Games'}`;
-
-  if (b.source !== 'tims-live-feed' && b.source !== 'tims-published' && !b.noGamesToday) {
-    els.sourceBanner.classList.remove('hidden');
-    if (b.source === 'manual-override') {
-      els.sourceBannerTitle.textContent = 'Custom Tims Lists:';
-      els.sourceBannerDesc.textContent = 'Ranked with live NHL game logs and ESPN injuries.';
-      els.btnBannerLive.classList.remove('hidden');
-    } else if (b.source === 'sample-preview') {
-      els.sourceBannerTitle.textContent = 'Sample Preview:';
-      els.sourceBannerDesc.textContent = 'Showing sample game logs run live through PuckPulse.';
-      els.btnBannerLive.classList.remove('hidden');
-    } else {
-      els.sourceBannerTitle.textContent = 'Tonight’s NHL Scoring Tiers:';
-      els.sourceBannerDesc.textContent = 'Showing tonight’s active NHL scorers. Tap Paste Lists to match exact Tims app groups.';
-      els.btnBannerLive.classList.add('hidden');
-    }
-  } else {
-    els.sourceBanner.classList.add('hidden');
-  }
 
   renderTicketStrip();
   renderInjuries();
@@ -380,14 +323,8 @@ function renderBoard() {
         <p>Tim Hortons Hockey Challenge pauses on off-days and keeps your streak safe.${
           b.nextGameDate ? ` Next games start ${esc(b.nextGameDate)}.` : ''
         }</p>
-        <div class="empty-actions">
-          <button type="button" class="btn-primary" id="empty-sample">Preview Sample Slate</button>
-          <button type="button" class="btn-outline" id="empty-paste">Paste Custom Lists</button>
-        </div>
       </div>
     `;
-    document.getElementById('empty-sample')?.addEventListener('click', () => fetchBoard({ sample: true }));
-    document.getElementById('empty-paste')?.addEventListener('click', () => els.pasteDialog.showModal());
     return;
   }
 
@@ -416,7 +353,6 @@ function renderBoard() {
     })
     .join('');
 
-  // Bind explicit Pick buttons
   els.boardContainer.querySelectorAll('[data-pick-id]').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -424,7 +360,6 @@ function renderBoard() {
     });
   });
 
-  // Bind "Why?" expandable drawers
   els.boardContainer.querySelectorAll('[data-why-key]').forEach((btn) => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -435,7 +370,6 @@ function renderBoard() {
     });
   });
 
-  // Tapping anywhere on a healthy row selects that player quickly
   els.boardContainer.querySelectorAll('[data-pick-row]').forEach((row) => {
     row.addEventListener('click', () => {
       const [numStr, id] = row.getAttribute('data-pick-row').split(':');
@@ -510,24 +444,11 @@ function bindEvents() {
   });
 
   document.getElementById('btn-refresh').addEventListener('click', () => fetchBoard());
-  document.getElementById('btn-paste-lists').addEventListener('click', () => els.pasteDialog.showModal());
-  document.getElementById('btn-banner-paste').addEventListener('click', () => els.pasteDialog.showModal());
-  document.getElementById('btn-banner-live').addEventListener('click', () => fetchBoard());
   document.getElementById('btn-open-privacy').addEventListener('click', () => els.privacyDialog.showModal());
-  document.getElementById('btn-load-sample').addEventListener('click', () => fetchBoard({ sample: true }));
 
   document.querySelectorAll('[data-close-dialog]').forEach((btn) => {
     btn.addEventListener('click', () => {
       document.getElementById(btn.getAttribute('data-close-dialog'))?.close();
-    });
-  });
-
-  els.pasteForm.addEventListener('submit', (e) => {
-    e.preventDefault();
-    submitCustomLists({
-      list1: document.getElementById('input-list-1').value,
-      list2: document.getElementById('input-list-2').value,
-      list3: document.getElementById('input-list-3').value,
     });
   });
 }

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createWorkerHandler, verifyAdminSecret } from '../worker/index.js';
+import { createWorkerHandler } from '../worker/index.js';
+import { extractTimsListsFromResponse } from '../src/providers/tims-sync.js';
 
 function createMockKv() {
   const store = new Map();
@@ -18,9 +19,40 @@ function createMockKv() {
   };
 }
 
-function createMockUpstreamFetcher() {
-  return async (url) => {
+function createMockTimsFetcher({ timsStatus = 200 } = {}) {
+  return async (url, init) => {
     const u = String(url);
+
+    if (u === 'https://tims.example.com/api/hockey-challenge/picks') {
+      assert.equal(init?.headers?.Authorization, 'Bearer secret-throwaway-token');
+      if (timsStatus !== 200) {
+        return new Response(JSON.stringify({ error: 'Unauthorized' }), { status: timsStatus });
+      }
+      return new Response(
+        JSON.stringify({
+          data: {
+            hockeyChallenge: {
+              groups: [
+                {
+                  groupNumber: 1,
+                  players: [{ firstName: 'Connor', lastName: 'McDavid', team: 'EDM' }],
+                },
+                {
+                  groupNumber: 2,
+                  players: [{ firstName: 'Leon', lastName: 'Draisaitl', team: 'EDM' }],
+                },
+                {
+                  groupNumber: 3,
+                  players: [{ firstName: 'Zach', lastName: 'Hyman', team: 'EDM' }],
+                },
+              ],
+            },
+          },
+        }),
+        { status: 200 }
+      );
+    }
+
     if (u.includes('/schedule/')) {
       return new Response(
         JSON.stringify({
@@ -92,16 +124,16 @@ function createMockUpstreamFetcher() {
   };
 }
 
-test('Worker health endpoint returns 200 with strict security headers', async () => {
+test('Worker health endpoint returns 200 with strict security headers and no admin routes', async () => {
   const worker = createWorkerHandler();
   const res = await worker.fetch(new Request('https://puckpulse.app/api/health'), {});
   assert.equal(res.status, 200);
   assert.equal(res.headers.get('X-Content-Type-Options'), 'nosniff');
   assert.equal(res.headers.get('X-Frame-Options'), 'DENY');
   assert.ok(res.headers.get('Content-Security-Policy').includes("font-src 'self'"));
-  const json = await res.json();
-  assert.equal(json.status, 'ok');
-  assert.equal(json.service, 'puckpulse');
+
+  const adminGone = await worker.fetch(new Request('https://puckpulse.app/api/admin/status'), {});
+  assert.equal(adminGone.status, 404);
 });
 
 test('Worker validates date and player ID inputs strictly', async () => {
@@ -117,16 +149,6 @@ test('Worker validates date and player ID inputs strictly', async () => {
     {}
   );
   assert.equal(badPlayer.status, 400);
-
-  const emptyPost = await worker.fetch(
-    new Request('https://puckpulse.app/api/custom-board', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ list1: '', list2: '', list3: '' }),
-    }),
-    {}
-  );
-  assert.equal(emptyPost.status, 400);
 });
 
 test('Worker enforces per-IP rate limiting and returns 429 with Retry-After', async () => {
@@ -146,133 +168,76 @@ test('Worker enforces per-IP rate limiting and returns 429 with Retry-After', as
   assert.ok(Number(blocked.headers.get('Retry-After')) >= 1);
 });
 
-test('Worker sample preview mode computes a complete 3-list board with zero network calls', async () => {
-  const worker = createWorkerHandler({
-    fetcher: async () => {
-      throw new Error('Should not hit network in sample preview');
+test('extractTimsListsFromResponse handles GraphQL nested groups and flat tagged arrays', () => {
+  const graphql = extractTimsListsFromResponse({
+    data: {
+      dailyChallenge: {
+        sets: [
+          { setNumber: 1, options: [{ fullName: 'Auston Matthews', teamCode: 'TOR' }] },
+          { setNumber: 2, options: [{ fullName: 'William Nylander', teamCode: 'TOR' }] },
+          { setNumber: 3, options: [{ fullName: 'Matthew Knies', teamCode: 'TOR' }] },
+        ],
+      },
     },
   });
+  assert.equal(graphql[1][0].name, 'Auston Matthews');
+  assert.equal(graphql[2][0].name, 'William Nylander');
+  assert.equal(graphql[3][0].name, 'Matthew Knies');
 
-  const res = await worker.fetch(
-    new Request('https://puckpulse.app/api/board?preview=sample'),
-    {}
-  );
-  assert.equal(res.status, 200);
-  const board = await res.json();
-  assert.equal(board.source, 'sample-preview');
-  assert.ok(board.lists[1].length >= 3);
-  assert.ok(board.recommendedTicket[1].injury.severity === 'HEALTHY');
+  const flat = extractTimsListsFromResponse({
+    players: [
+      { playerName: 'Player One', team: 'EDM', tier: 1 },
+      { playerName: 'Player Two', team: 'CGY', tier: 2 },
+      { playerName: 'Player Three', team: 'VAN', tier: 3 },
+    ],
+  });
+  assert.equal(flat[1][0].name, 'Player One');
+  assert.equal(flat[2][0].name, 'Player Two');
+  assert.equal(flat[3][0].name, 'Player Three');
 });
 
-test('Admin secret comparison is strict and admin publish persists official lists in KV for all users', async () => {
-  assert.equal(await verifyAdminSecret('my-secret-pass', 'my-secret-pass'), true);
-  assert.equal(await verifyAdminSecret('wrong-pass', 'my-secret-pass'), false);
-  assert.equal(await verifyAdminSecret('', 'my-secret-pass'), false);
-
+test('Cron Option 2 sync populates KV, serves tims-synced to all users, and survives mid-day 401 token expiry', async () => {
   const kv = createMockKv();
-  const worker = createWorkerHandler({
-    fetcher: createMockUpstreamFetcher(),
-    getCache: () => null,
-  });
-
   const env = {
-    ADMIN_PASSWORD: 'test-admin-secret-2026',
     PUCKPULSE_KV: kv,
-    AI: {
-      async run() {
-        return { response: '1. Connor McDavid\n- Leon Draisaitl\nZach Hyman' };
-      },
-    },
+    TIMS_FEED_URL: 'https://tims.example.com/api/hockey-challenge/picks',
+    TIMS_AUTH_HEADER: 'Bearer secret-throwaway-token',
   };
 
-  // Unconfigured secret -> 503
-  const noSecret = await worker.fetch(
-    new Request('https://puckpulse.app/api/admin/status'),
-    { PUCKPULSE_KV: kv }
-  );
-  assert.equal(noSecret.status, 503);
+  // Run 1: Successful Cron sync writes synced lists & board into KV
+  const workerOk = createWorkerHandler({
+    fetcher: createMockTimsFetcher({ timsStatus: 200 }),
+    getCache: () => null,
+  });
+  await workerOk.scheduled({}, env, null);
 
-  // Wrong password -> 401
-  const badAuth = await worker.fetch(
-    new Request('https://puckpulse.app/api/admin/publish', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Admin-Password': 'nope' },
-      body: JSON.stringify({ list1: 'Connor McDavid' }),
-    }),
-    env
-  );
-  assert.equal(badAuth.status, 401);
+  const health1 = await (await workerOk.fetch(new Request('https://puckpulse.app/api/health'), env)).json();
+  assert.equal(health1.timsSyncConfigured, true);
+  assert.equal(health1.syncStatus.status, 'ok');
+  assert.deepEqual(health1.syncStatus.counts, [1, 1, 1]);
 
-  // Screenshot OCR endpoint parses AI lines & rejects invalid MIME
-  const badImg = await worker.fetch(
-    new Request('https://puckpulse.app/api/admin/parse-screenshot', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Admin-Password': 'test-admin-secret-2026',
-      },
-      body: JSON.stringify({ image: 'data:text/plain;base64,SGVsbG8=' }),
-    }),
-    env
-  );
-  assert.equal(badImg.status, 400);
+  const boardRes = await workerOk.fetch(new Request('https://puckpulse.app/api/board?date=2026-12-31'), env);
+  assert.equal(boardRes.status, 200);
+  const board = await boardRes.json();
+  assert.equal(board.source, 'tims-synced');
+  assert.equal(board.lists[1][0].name, 'Connor McDavid');
 
-  const goodImg = await worker.fetch(
-    new Request('https://puckpulse.app/api/admin/parse-screenshot', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Admin-Password': 'test-admin-secret-2026',
-      },
-      body: JSON.stringify({ image: 'data:image/png;base64,iVBORw0KGgo=' }),
-    }),
-    env
-  );
-  assert.equal(goodImg.status, 200);
-  const ocrJson = await goodImg.json();
-  assert.deepEqual(ocrJson.players, ['Connor McDavid', 'Leon Draisaitl', 'Zach Hyman']);
+  // Run 2: Suppose token expires (HTTP 401) mid-day -> status flags error cleanly (no secret leaked),
+  // AND visitors STILL receive today's last good synced lists from KV!
+  const workerExpired = createWorkerHandler({
+    fetcher: createMockTimsFetcher({ timsStatus: 401 }),
+    getCache: () => null,
+  });
+  await workerExpired.scheduled({}, env, null);
 
-  // Publish official lists -> stored in KV and served to ALL public visitors on /api/board
-  const pubRes = await worker.fetch(
-    new Request('https://puckpulse.app/api/admin/publish', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Admin-Password': 'test-admin-secret-2026',
-      },
-      body: JSON.stringify({
-        date: '2026-12-31',
-        list1: 'Connor McDavid',
-        list2: 'Leon Draisaitl',
-        list3: 'Zach Hyman',
-      }),
-    }),
-    env
-  );
-  assert.equal(pubRes.status, 200);
-  const pubJson = await pubRes.json();
-  assert.equal(pubJson.ok, true);
-  assert.equal(pubJson.unmatched.length, 0);
-  assert.equal(pubJson.recommended[1], 'Connor McDavid');
+  const health2 = await (await workerExpired.fetch(new Request('https://puckpulse.app/api/health'), env)).json();
+  assert.equal(health2.syncStatus.status, 'error');
+  assert.ok(health2.syncStatus.error.includes('401'));
+  assert.ok(!JSON.stringify(health2).includes('secret-throwaway-token'));
 
-  const publicBoardRes = await worker.fetch(
-    new Request('https://puckpulse.app/api/board?date=2026-12-31'),
-    env
-  );
-  assert.equal(publicBoardRes.status, 200);
-  assert.equal(publicBoardRes.headers.get('X-PuckPulse-Cache'), 'KV-PUBLISHED');
-  const publicBoard = await publicBoardRes.json();
-  assert.equal(publicBoard.source, 'tims-published');
-  assert.equal(publicBoard.lists[1][0].name, 'Connor McDavid');
-
-  // Clear published lists -> deletes KV entries
-  const delRes = await worker.fetch(
-    new Request('https://puckpulse.app/api/admin/publish?date=2026-12-31', {
-      method: 'DELETE',
-      headers: { 'X-Admin-Password': 'test-admin-secret-2026' },
-    }),
-    env
-  );
-  assert.equal(delRes.status, 200);
-  assert.equal(kv.store.size, 0);
+  const resilientBoard = await (
+    await workerExpired.fetch(new Request('https://puckpulse.app/api/board?date=2026-12-31'), env)
+  ).json();
+  assert.equal(resilientBoard.source, 'tims-synced');
+  assert.equal(resilientBoard.lists[1][0].name, 'Connor McDavid');
 });
