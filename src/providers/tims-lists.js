@@ -166,7 +166,7 @@ export async function fetchTodayActiveSkaters(teamAbbrevs, fetcher = fetch, with
   // Keep subrequests well inside Cloudflare Workers Free plan limits (50/invocation)
   const uniqueTeams = [...new Set(teamAbbrevs.map(normalizeTeamAbbrev).filter(Boolean))].slice(
     0,
-    withStats ? 10 : 14
+    withStats ? 10 : 18
   );
   const rosters = await mapWithConcurrency(uniqueTeams, 6, async (team) => {
     try {
@@ -186,18 +186,28 @@ export async function fetchTodayActiveSkaters(teamAbbrevs, fetcher = fetch, with
  * Match a list of pasted/unlinked player names to today's active NHL rosters.
  */
 export function resolvePlayersAgainstRoster(rawLists, rosterSkaters) {
+  const byTeamFull = new Map();
   const byFull = new Map();
+  const fullCounts = new Map();
   const byTeamShort = new Map();
   const byShort = new Map();
+  const shortCounts = new Map();
   const byLast = new Map();
 
   for (const s of rosterSkaters) {
     const full = normalizeName(s.name);
     const short = shortNameKey(s.name);
     const last = lastNameKey(s.name);
-    if (full) byFull.set(full, s);
-    if (s.team && short) byTeamShort.set(`${s.team}:${short}`, s);
-    if (short && !byShort.has(short)) byShort.set(short, s);
+    if (full) {
+      if (s.team) byTeamFull.set(`${s.team}:${full}`, s);
+      fullCounts.set(full, (fullCounts.get(full) || 0) + 1);
+      if (!byFull.has(full)) byFull.set(full, s);
+    }
+    if (short) {
+      if (s.team) byTeamShort.set(`${s.team}:${short}`, s);
+      shortCounts.set(short, (shortCounts.get(short) || 0) + 1);
+      if (!byShort.has(short)) byShort.set(short, s);
+    }
     if (last) {
       const existing = byLast.get(last) || [];
       existing.push(s);
@@ -216,10 +226,15 @@ export function resolvePlayersAgainstRoster(rawLists, rosterSkaters) {
       const team = normalizeTeamAbbrev(entry.team || '');
 
       let match =
-        (full && byFull.get(full)) ||
+        (team && full && byTeamFull.get(`${team}:${full}`)) ||
         (team && short && byTeamShort.get(`${team}:${short}`)) ||
-        (short && byShort.get(short)) ||
+        (full && fullCounts.get(full) === 1 && byFull.get(full)) ||
+        (short && shortCounts.get(short) === 1 && byShort.get(short)) ||
         null;
+
+      if (match && team && match.team && match.team !== team) {
+        match = null;
+      }
 
       if (!match && last && byLast.has(last)) {
         const candidates = byLast.get(last);

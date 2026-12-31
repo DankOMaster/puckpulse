@@ -193,3 +193,24 @@ test('parseEspnInjuriesPayload matches abbreviated names cleanly', () => {
   assert.equal(hit.severity, 'DTD');
   assert.equal(hit.team, 'TBL');
 });
+
+test('parseEspnInjuriesPayload never leaks injuries across teams for same-name players', () => {
+  const idx = parseEspnInjuriesPayload({
+    injuries: [
+      {
+        displayName: 'New York Islanders',
+        injuries: [
+          {
+            status: 'Out',
+            shortComment: 'Lower body',
+            athlete: { displayName: 'Sebastian Aho', team: { abbreviation: 'NYI' } },
+          },
+        ],
+      },
+    ],
+  });
+
+  // Sebastian Aho (NYI) is injured, Sebastian Aho (CAR) must NOT be flagged!
+  assert.equal(idx.lookup('Sebastian Aho', 'NYI')?.severity, 'OUT');
+  assert.equal(idx.lookup('Sebastian Aho', 'CAR'), null);
+});

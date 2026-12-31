@@ -60,18 +60,46 @@ function shortLookupKey(name) {
   return `${parts[0][0]} ${parts[parts.length - 1]}`;
 }
 
+const TIMS_LIST_SOURCES = new Set(['tims-published', 'tims-live-feed', 'manual-override']);
+
+function isTimHortonsBoard(board) {
+  return Boolean(board && TIMS_LIST_SOURCES.has(board.source));
+}
+
+function isPlayerOnBoardLists(player) {
+  const lists = state.board?.lists;
+  if (!lists || !player) return false;
+  for (const num of [1, 2, 3]) {
+    if ((lists[num] || []).some((item) => String(item.id) === String(player.id))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function getPlayerGoalsToday(player) {
   const lg = state.liveGoals;
-  if (!lg || !player) return 0;
-  if (player.playerId && lg.scorersById?.[String(player.playerId)]) {
-    return Number(lg.scorersById[String(player.playerId)]) || 0;
+  if (!lg || !player || !state.board) return 0;
+  // Only show checkmarks & green boxes for players on today's Tim Hortons lists
+  if (!isTimHortonsBoard(state.board)) return 0;
+  if (lg.date && state.board.date && lg.date !== state.board.date) return 0;
+  if (!isPlayerOnBoardLists(player)) return 0;
+
+  // When exact NHL playerId is known, match strictly by playerId (zero cross-team name collisions)
+  if (player.playerId) {
+    return Number(lg.scorersById?.[String(player.playerId)]) || 0;
   }
+
+  // Name fallback ONLY for entries lacking an NHL playerId
   const byName = lg.scorersByName || {};
   const team = String(player.team || '').toUpperCase();
   const norm = normalizeLookupName(player.name);
   const shortKey = shortLookupKey(player.name);
-  if (team && norm && byName[`${team}:${norm}`]) return Number(byName[`${team}:${norm}`]) || 0;
-  if (team && shortKey && byName[`${team}:${shortKey}`]) return Number(byName[`${team}:${shortKey}`]) || 0;
+  if (team) {
+    if (norm && byName[`${team}:${norm}`]) return Number(byName[`${team}:${norm}`]) || 0;
+    if (shortKey && byName[`${team}:${shortKey}`]) return Number(byName[`${team}:${shortKey}`]) || 0;
+    return 0;
+  }
   if (norm && byName[norm]) return Number(byName[norm]) || 0;
   return 0;
 }
@@ -145,7 +173,7 @@ function stopLiveGoalPolling() {
 
 function startLiveGoalPolling() {
   stopLiveGoalPolling();
-  if (!state.board || state.board.noGamesToday) return;
+  if (!state.board || state.board.noGamesToday || !isTimHortonsBoard(state.board)) return;
   if (state.liveGoals?.allFinal) return;
   state.pollTimer = setInterval(() => {
     if (!document.hidden && !state.liveGoals?.allFinal) {
@@ -155,15 +183,19 @@ function startLiveGoalPolling() {
 }
 
 async function fetchLiveGoals() {
-  if (!state.board?.date || state.board.noGamesToday) return;
+  const targetDate = state.board?.date;
+  if (!targetDate || state.board.noGamesToday || !isTimHortonsBoard(state.board)) return;
   try {
     state.lastGoalsFetchAt = Date.now();
     const res = await fetch(
-      `/api/live-goals?date=${encodeURIComponent(state.board.date)}`,
+      `/api/live-goals?date=${encodeURIComponent(targetDate)}`,
       { headers: { Accept: 'application/json' } }
     );
     if (!res.ok) return;
     const data = await res.json();
+    // Guard against stale response if user refreshed or date changed mid-flight
+    if (!state.board || state.board.date !== targetDate) return;
+    if (data?.date && data.date !== targetDate) return;
     state.liveGoals = data;
     if (data?.allFinal) stopLiveGoalPolling();
     renderTicketStrip();
@@ -185,7 +217,7 @@ async function fetchBoard() {
     state.liveGoals = null;
     syncTicketFromBoard(data);
     renderAll();
-    if (!data.noGamesToday) {
+    if (!data.noGamesToday && isTimHortonsBoard(data)) {
       fetchLiveGoals();
       startLiveGoalPolling();
     }
@@ -299,7 +331,24 @@ function renderTicketStrip() {
 }
 
 function renderInjuries() {
-  const warnings = state.board?.warnings || [];
+  // Show injury alerts ONLY for players present on today's Tim Hortons 3 lists
+  if (!isTimHortonsBoard(state.board)) {
+    els.injuryPanel.classList.add('hidden');
+    return;
+  }
+  const listIds = new Set();
+  for (const num of [1, 2, 3]) {
+    for (const p of state.board?.lists?.[num] || []) {
+      listIds.add(`${num}:${String(p.id)}`);
+    }
+  }
+  const seen = new Set();
+  const warnings = (state.board?.warnings || []).filter((w) => {
+    const key = `${w.listNumber}:${String(w.playerId)}`;
+    if (!listIds.has(key) || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
   if (warnings.length === 0) {
     els.injuryPanel.classList.add('hidden');
     return;
@@ -349,6 +398,10 @@ function renderWhyDrawer(p) {
   for (const s of (p.signals || []).slice(0, 2)) {
     bullets.push(s.detail);
   }
+  const safeNhlUrl =
+    typeof p.nhlUrl === 'string' && p.nhlUrl.startsWith('https://www.nhl.com/player/')
+      ? p.nhlUrl
+      : null;
   return `
     <div class="why-drawer">
       <ul class="why-list">
@@ -356,7 +409,7 @@ function renderWhyDrawer(p) {
       </ul>
       <div class="why-foot">
         <span>G/GP: ${p.stats.goalsPerGame.toFixed(2)}${p.stats.shotsPer60 ? ` · ${p.stats.shotsPer60.toFixed(1)} SOG/60` : ''}${p.stats.ewmaToi ? ` · TOI ${esc(p.stats.ewmaToi)}` : ''}</span>
-        ${p.nhlUrl ? `<a href="${esc(p.nhlUrl)}" target="_blank" rel="noopener noreferrer">NHL Stats</a>` : ''}
+        ${safeNhlUrl ? `<a href="${esc(safeNhlUrl)}" target="_blank" rel="noopener noreferrer">NHL Stats</a>` : ''}
       </div>
     </div>
   `;
@@ -385,7 +438,7 @@ function renderPlayerItem(p, listNum) {
 
   return `
     <li class="player-item">
-      <div class="player-row ${isPicked ? 'is-picked' : ''} ${isScored ? 'is-scored' : ''} ${isOut ? 'is-out' : ''}" data-pick-row="${listNum}:${esc(p.id)}">
+      <div class="player-row ${isPicked ? 'is-picked' : ''} ${isScored ? 'is-scored' : ''} ${isOut ? 'is-out' : ''}" data-row-list="${listNum}" data-row-id="${esc(p.id)}">
         <span class="rank-num ${p.rank === 1 && !isOut ? 'is-top' : ''}">#${p.rank}</span>
 
         <div class="player-info">
@@ -475,10 +528,10 @@ function renderBoard() {
     });
   });
 
-  els.boardContainer.querySelectorAll('[data-pick-row]').forEach((row) => {
+  els.boardContainer.querySelectorAll('[data-row-id]').forEach((row) => {
     row.addEventListener('click', () => {
-      const [numStr, id] = row.getAttribute('data-pick-row').split(':');
-      const num = Number(numStr);
+      const num = Number(row.getAttribute('data-row-list'));
+      const id = row.getAttribute('data-row-id');
       const player = (state.board.lists?.[num] || []).find((p) => String(p.id) === String(id));
       if (player && player.injury.severity !== 'OUT') {
         selectPlayer(num, id);
@@ -533,6 +586,7 @@ function bindEvents() {
       !document.hidden &&
       state.board &&
       !state.board.noGamesToday &&
+      isTimHortonsBoard(state.board) &&
       !state.liveGoals?.allFinal &&
       Date.now() - state.lastGoalsFetchAt >= 60_000
     ) {

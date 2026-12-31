@@ -355,6 +355,8 @@ export async function fetchLiveGoalScorers(dateStr = getHockeyDayET(), fetcher =
 
   const scorersById = {};
   const scorersByName = {};
+  const bareNameTeams = new Map();
+  const bareNameCounts = {};
   let liveGames = 0;
   let finalGames = 0;
   let upcomingGames = 0;
@@ -388,13 +390,24 @@ export async function fetchLiveGoalScorers(dateStr = getHockeyDayET(), fetcher =
         if (team) {
           const teamNorm = `${team}:${norm}`;
           scorersByName[teamNorm] = (scorersByName[teamNorm] || 0) + 1;
+          const teams = bareNameTeams.get(norm) || new Set();
+          teams.add(team);
+          bareNameTeams.set(norm, teams);
         }
-        scorersByName[norm] = (scorersByName[norm] || 0) + 1;
+        bareNameCounts[norm] = (bareNameCounts[norm] || 0) + 1;
       }
       if (team && shortKey) {
         const teamShort = `${team}:${shortKey}`;
         scorersByName[teamShort] = (scorersByName[teamShort] || 0) + 1;
       }
+    }
+  }
+
+  // Only expose bare full-name key when unambiguous (never collides across two different teams)
+  for (const [norm, count] of Object.entries(bareNameCounts)) {
+    const teams = bareNameTeams.get(norm);
+    if (!teams || teams.size <= 1) {
+      scorersByName[norm] = count;
     }
   }
 

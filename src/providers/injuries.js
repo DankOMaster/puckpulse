@@ -92,17 +92,23 @@ export function parseEspnInjuriesPayload(payload) {
  * Build fast multi-key lookup index for matching injuries against player rosters.
  */
 export function buildInjuryIndex(records) {
+  const byTeamFull = new Map();
   const byFull = new Map();
+  const fullCounts = new Map();
   const byTeamShort = new Map();
   const byShort = new Map();
+  const shortCounts = new Map();
 
   for (const rec of records) {
-    if (rec.normalizedName) byFull.set(rec.normalizedName, rec);
-    if (rec.team && rec.shortKey) {
-      byTeamShort.set(`${rec.team}:${rec.shortKey}`, rec);
+    if (rec.normalizedName) {
+      if (rec.team) byTeamFull.set(`${rec.team}:${rec.normalizedName}`, rec);
+      fullCounts.set(rec.normalizedName, (fullCounts.get(rec.normalizedName) || 0) + 1);
+      if (!byFull.has(rec.normalizedName)) byFull.set(rec.normalizedName, rec);
     }
-    if (rec.shortKey && !byShort.has(rec.shortKey)) {
-      byShort.set(rec.shortKey, rec);
+    if (rec.shortKey) {
+      if (rec.team) byTeamShort.set(`${rec.team}:${rec.shortKey}`, rec);
+      shortCounts.set(rec.shortKey, (shortCounts.get(rec.shortKey) || 0) + 1);
+      if (!byShort.has(rec.shortKey)) byShort.set(rec.shortKey, rec);
     }
   }
 
@@ -113,11 +119,21 @@ export function buildInjuryIndex(records) {
       const short = shortNameKey(playerName);
       const team = normalizeTeamAbbrev(teamAbbrev);
 
-      if (norm && byFull.has(norm)) return byFull.get(norm);
+      // 1. Exact team + full name (prevents cross-team collisions like Sebastian Aho CAR vs NYI)
+      if (team && norm && byTeamFull.has(`${team}:${norm}`)) {
+        return byTeamFull.get(`${team}:${norm}`);
+      }
+      // 2. Exact team + initial/last name
       if (team && short && byTeamShort.has(`${team}:${short}`)) {
         return byTeamShort.get(`${team}:${short}`);
       }
-      if (short && byShort.has(short)) {
+      // 3. Full name fallback ONLY if unambiguous and team does not conflict
+      if (norm && byFull.has(norm) && fullCounts.get(norm) === 1) {
+        const hit = byFull.get(norm);
+        if (!team || !hit.team || hit.team === team) return hit;
+      }
+      // 4. Short key fallback ONLY if unambiguous and team does not conflict
+      if (short && byShort.has(short) && shortCounts.get(short) === 1) {
         const hit = byShort.get(short);
         if (!team || !hit.team || hit.team === team) return hit;
       }

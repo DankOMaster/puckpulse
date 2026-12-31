@@ -1,5 +1,5 @@
 import { buildDailyBoard } from '../src/service/board.js';
-import { getHockeyDayET } from '../src/engine/normalize.js';
+import { getHockeyDayET, normalizeName, shortNameKey } from '../src/engine/normalize.js';
 import { fetchPlayerGameLog, fetchLiveGoalScorers } from '../src/providers/nhl.js';
 import { analyzePlayerPatterns } from '../src/engine/patterns.js';
 import { buildOfflinePreviewBoard } from '../src/service/offline-preview.js';
@@ -11,6 +11,56 @@ const PLAYER_ID_RE = /^\d{5,9}$/;
 const ALLOWED_IMAGE_RE = /^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/;
 const PUBLISHED_LIST_TTL = 24 * 60 * 60; // 24 hours
 
+function isValidIsoDate(str) {
+  if (typeof str !== 'string' || !DATE_RE.test(str)) return false;
+  const year = Number.parseInt(str.slice(0, 4), 10);
+  if (year < 2020 || year > 2035) return false;
+  const parsed = new Date(`${str}T12:00:00Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === str;
+}
+
+/**
+ * Filter live NHL scorers down to ONLY players present on today's Tim Hortons lists.
+ */
+function filterScorersToBoardLists(liveGoals, boardLists) {
+  if (!liveGoals || !boardLists) return liveGoals;
+  const allowedIds = new Set();
+  const allowedNameKeys = new Set();
+
+  for (const num of [1, 2, 3]) {
+    const list = Array.isArray(boardLists[num]) ? boardLists[num] : [];
+    for (const p of list) {
+      if (p?.playerId) {
+        allowedIds.add(String(p.playerId));
+      } else {
+        const team = String(p?.team || '').toUpperCase();
+        const norm = normalizeName(p?.name || '');
+        const shortKey = shortNameKey(p?.name || '');
+        if (team && norm) allowedNameKeys.add(`${team}:${norm}`);
+        if (team && shortKey) allowedNameKeys.add(`${team}:${shortKey}`);
+        if (!team && norm) allowedNameKeys.add(norm);
+      }
+    }
+  }
+
+  const scorersById = {};
+  for (const [id, count] of Object.entries(liveGoals.scorersById || {})) {
+    if (allowedIds.has(id)) scorersById[id] = count;
+  }
+
+  const scorersByName = {};
+  for (const [key, count] of Object.entries(liveGoals.scorersByName || {})) {
+    if (allowedNameKeys.has(key)) scorersByName[key] = count;
+  }
+
+  return {
+    ...liveGoals,
+    scopedToTimsList: true,
+    scorersById,
+    scorersByName,
+  };
+}
+
 export function getSecurityHeaders(contentType = 'application/json; charset=utf-8') {
   return {
     'Content-Type': contentType,
@@ -20,7 +70,7 @@ export function getSecurityHeaders(contentType = 'application/json; charset=utf-
     'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
     'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
     'Content-Security-Policy':
-      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: https://assets.nhle.com; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: https://assets.nhle.com; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
   };
 }
 
@@ -108,7 +158,11 @@ async function readBoundedJson(request, maxBytes = MAX_POST_BYTES) {
         { status: 413 }
       );
     }
-    return JSON.parse(text || '{}');
+    try {
+      return JSON.parse(text || '{}');
+    } catch {
+      throw Object.assign(new Error('Invalid JSON request body.'), { status: 400 });
+    }
   }
 
   const chunks = [];
@@ -134,7 +188,11 @@ async function readBoundedJson(request, maxBytes = MAX_POST_BYTES) {
   }
   const text = new TextDecoder().decode(combined);
   try {
-    return JSON.parse(text || '{}');
+    try {
+      return JSON.parse(text || '{}');
+    } catch {
+      throw Object.assign(new Error('Invalid JSON request body.'), { status: 400 });
+    }
   } catch {
     throw Object.assign(new Error('Invalid JSON request body.'), { status: 400 });
   }
@@ -166,8 +224,8 @@ function validateManualPayload(body) {
   if (nonEmptyCount === 0) {
     return { ok: false, error: 'Provide at least one player in list1, list2, or list3.' };
   }
-  if (body.date !== undefined && !DATE_RE.test(String(body.date))) {
-    return { ok: false, error: 'date must match YYYY-MM-DD.' };
+  if (body.date !== undefined && !isValidIsoDate(String(body.date))) {
+    return { ok: false, error: 'date must be a valid YYYY-MM-DD calendar date.' };
   }
   return { ok: true };
 }
@@ -351,7 +409,7 @@ export function createWorkerHandler({
         if (authErr) return authErr;
 
         const date = url.searchParams.get('date') || getHockeyDayET();
-        if (!DATE_RE.test(date)) {
+        if (!isValidIsoDate(date)) {
           return jsonResponse({ error: 'Invalid date.' }, 400);
         }
 
@@ -488,7 +546,10 @@ export function createWorkerHandler({
                 'Cache-Control': `public, max-age=${Math.min(180, ttl)}, stale-while-revalidate=${ttl}`,
               },
             });
-            const putTask = cache.put(cacheKey, cacheRes);
+            const putTask = Promise.all([
+              cache.put(cacheKey, cacheRes),
+              cache.delete(new Request(liveGoalsCacheKeyUrl(date))),
+            ]);
             if (ctx?.waitUntil) ctx.waitUntil(putTask);
             else await putTask;
           }
@@ -556,7 +617,7 @@ export function createWorkerHandler({
         if (authErr) return authErr;
 
         const date = url.searchParams.get('date') || getHockeyDayET();
-        if (!DATE_RE.test(date)) {
+        if (!isValidIsoDate(date)) {
           return jsonResponse({ error: 'Invalid date.' }, 400);
         }
 
@@ -570,7 +631,10 @@ export function createWorkerHandler({
         const cache = getCache();
         if (cache) {
           const listMode = String(env?.LIST_PROVIDER || 'auto');
-          const delTask = cache.delete(new Request(boardCacheKeyUrl(date, listMode)));
+          const delTask = Promise.all([
+            cache.delete(new Request(boardCacheKeyUrl(date, listMode))),
+            cache.delete(new Request(liveGoalsCacheKeyUrl(date))),
+          ]);
           if (ctx?.waitUntil) ctx.waitUntil(delTask);
           else await delTask;
         }
@@ -583,7 +647,7 @@ export function createWorkerHandler({
       // ---- Live Goal Scorers Endpoint (Edge-cached 60s for periodic client checks) ----
       if (path === '/api/live-goals' && method === 'GET') {
         const rawDate = url.searchParams.get('date');
-        if (rawDate && !DATE_RE.test(rawDate)) {
+        if (rawDate && !isValidIsoDate(rawDate)) {
           return jsonResponse({ error: 'Invalid date parameter. Expected YYYY-MM-DD.' }, 400);
         }
         const date = rawDate || getHockeyDayET();
@@ -598,6 +662,7 @@ export function createWorkerHandler({
               finalGames: 0,
               upcomingGames: 0,
               allFinal: false,
+              scopedToTimsList: false,
               scorersById: {},
               scorersByName: {},
             },
@@ -618,7 +683,24 @@ export function createWorkerHandler({
         }
 
         try {
-          const result = await fetchLiveGoalScorers(date, fetcher);
+          const rawResult = await fetchLiveGoalScorers(date, fetcher);
+          let result = rawResult;
+
+          // Scope live goal scorers strictly to today's published Tim Hortons list when available in KV
+          if (env?.PUCKPULSE_KV) {
+            const pubBoardRaw = await env.PUCKPULSE_KV.get(publishedBoardKvKey(date));
+            if (pubBoardRaw) {
+              try {
+                const pubBoard = JSON.parse(pubBoardRaw);
+                if (pubBoard?.lists) {
+                  result = filterScorersToBoardLists(rawResult, pubBoard.lists);
+                }
+              } catch {
+                // ignore malformed KV entry
+              }
+            }
+          }
+
           const response = new Response(JSON.stringify(result), {
             status: 200,
             headers: {
@@ -656,7 +738,7 @@ export function createWorkerHandler({
       // ---- Public Board Endpoint (Published KV Lists -> Edge Cache -> Live Fallback) ----
       if (path === '/api/board' && method === 'GET') {
         const rawDate = url.searchParams.get('date');
-        if (rawDate && !DATE_RE.test(rawDate)) {
+        if (rawDate && !isValidIsoDate(rawDate)) {
           return jsonResponse({ error: 'Invalid date parameter. Expected YYYY-MM-DD.' }, 400);
         }
         const date = rawDate || getHockeyDayET();

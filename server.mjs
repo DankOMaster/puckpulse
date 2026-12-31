@@ -39,7 +39,7 @@ const localKv = {
 async function serveStatic(pathname) {
   let rel = pathname === '/' ? '/index.html' : pathname;
   const resolved = path.resolve(PUBLIC_DIR, `.${rel}`);
-  if (!resolved.startsWith(PUBLIC_DIR)) {
+  if (resolved !== PUBLIC_DIR && !resolved.startsWith(`${PUBLIC_DIR}${path.sep}`)) {
     return new Response('Forbidden', { status: 403 });
   }
   try {

@@ -328,10 +328,72 @@ test('Worker /api/live-goals extracts real scorers and ignores shootout goals', 
   });
 
   const badDate = await worker.fetch(
-    new Request('https://puckpulse.app/api/live-goals?date=bad'),
+    new Request('https://puckpulse.app/api/live-goals?date=2026-02-31'),
     {}
   );
   assert.equal(badDate.status, 400);
+
+  // When a Tim Hortons board is published in KV, /api/live-goals ONLY returns scorers on that list
+  const kv = createMockKv();
+  await kv.put(
+    'board:2026-12-31:published',
+    JSON.stringify({
+      date: '2026-12-31',
+      source: 'tims-published',
+      lists: {
+        1: [{ id: 8478402, playerId: 8478402, name: 'Connor McDavid', team: 'EDM' }],
+        2: [],
+        3: [],
+      },
+    })
+  );
+
+  const scopedWorker = createWorkerHandler({
+    getCache: () => null,
+    fetcher: async (url) => {
+      if (String(url).includes('/score/2026-12-31')) {
+        return new Response(
+          JSON.stringify({
+            currentDate: '2026-12-31',
+            games: [
+              {
+                id: 1,
+                gameState: 'LIVE',
+                goals: [
+                  {
+                    playerId: 8478402,
+                    firstName: { default: 'Connor' },
+                    lastName: { default: 'McDavid' },
+                    teamAbbrev: 'EDM',
+                    periodDescriptor: { periodType: 'REG' },
+                  },
+                  {
+                    playerId: 8471675,
+                    firstName: { default: 'Sidney' },
+                    lastName: { default: 'Crosby' },
+                    teamAbbrev: 'PIT',
+                    periodDescriptor: { periodType: 'REG' },
+                  },
+                ],
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response('{}', { status: 404 });
+    },
+  });
+
+  const scopedRes = await scopedWorker.fetch(
+    new Request('https://puckpulse.app/api/live-goals?date=2026-12-31'),
+    { PUCKPULSE_KV: kv }
+  );
+  assert.equal(scopedRes.status, 200);
+  const scopedData = await scopedRes.json();
+  assert.equal(scopedData.scopedToTimsList, true);
+  assert.equal(scopedData.scorersById['8478402'], 1);
+  assert.equal(scopedData.scorersById['8471675'], undefined);
 
   const res = await worker.fetch(
     new Request('https://puckpulse.app/api/live-goals?date=2026-12-31'),
