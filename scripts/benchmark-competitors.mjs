@@ -3,7 +3,6 @@ import {
   fetchTeamClubStats,
   fetchPlayerGameLog,
   fetchTeamGaaMap,
-  getNhlSeasonIdForDate,
   mapWithConcurrency,
 } from '../src/providers/nhl.js';
 
@@ -14,39 +13,44 @@ const ALL_NHL_TEAMS = [
   'STL', 'TBL', 'TOR', 'UTA', 'VAN', 'VGK', 'WPG', 'WSH',
 ];
 
-/**
- * 100% Leak-Free Causal Tim Hortons 3-Tier Benchmark:
- * On EVERY game date `d`, active players playing on `d` are split into
- * Pick #1 (top 33%), Pick #2 (middle 33%), and Pick #3 (bottom 33%) using
- * ONLY their prior stats strictly before date `d` — matching how Tim Hortons
- * actually builds daily lists, with zero future-conditioning bias!
- */
-async function main() {
-  const seasonId = getNhlSeasonIdForDate('2026-12-31');
-  console.log(`Fetching real ${seasonId} NHL forwards across 24 teams...`);
-
-  const sampleTeams = ALL_NHL_TEAMS.slice(0, 24);
-  const [clubLists, gaaData] = await Promise.all([
-    mapWithConcurrency(sampleTeams, 6, (t) => fetchTeamClubStats(t).catch(() => [])),
-    fetchTeamGaaMap(),
-  ]);
-
-  const skaters = clubLists
-    .flat()
-    .filter((p) => p.position === 'F' && p.seasonGp >= 18)
-    .sort((a, b) => b.seasonGpg - a.seasonGpg);
-
-  const step = Math.max(1, Math.floor(skaters.length / 180));
-  const selected = [];
-  for (let i = 0; i < skaters.length && selected.length < 180; i += step) {
-    selected.push(skaters[i]);
+async function fetchSeasonStandingsGaa(seasonId) {
+  // For 2026-27 use current standings; for 2025-26 use final regular-season date (2026-04-20)
+  const url =
+    seasonId === '20262027'
+      ? 'https://api-web.nhle.com/v1/standings/now'
+      : 'https://api-web.nhle.com/v1/standings/2026-04-20';
+  try {
+    const res = await fetch(url, { headers: { Accept: 'application/json' } });
+    if (!res.ok) return { teamGaa: new Map(), leagueAvgGaa: 3.05 };
+    const data = await res.json();
+    const rows = Array.isArray(data?.standings) ? data.standings : [];
+    const teamGaa = new Map();
+    let totalGa = 0;
+    let totalGp = 0;
+    for (const r of rows) {
+      const abbrev = r?.teamAbbrev?.default || r?.teamAbbrev || '';
+      const gp = Number(r?.gamesPlayed) || 0;
+      const ga = Number(r?.goalAgainst) || 0;
+      if (!abbrev || gp <= 0) continue;
+      teamGaa.set(abbrev, { gaa: Number((ga / gp).toFixed(2)) });
+      totalGa += ga;
+      totalGp += gp;
+    }
+    return {
+      teamGaa,
+      leagueAvgGaa: totalGp > 0 ? Number((totalGa / totalGp).toFixed(2)) : 3.05,
+    };
+  } catch {
+    return { teamGaa: new Map(), leagueAvgGaa: 3.05 };
   }
+}
 
-  console.log(`Loading full game logs for ${selected.length} NHL forwards...`);
+async function fetchSeasonData(seasonId, selectedPlayers) {
+  const gaaData = await fetchSeasonStandingsGaa(seasonId);
   const byDate = new Map();
   let loadedPlayers = 0;
 
-  await mapWithConcurrency(selected, 10, async (s) => {
+  await mapWithConcurrency(selectedPlayers, 10, async (s) => {
     try {
       const { gameLog } = await fetchPlayerGameLog(s.playerId, fetch, {
         seasonId,
@@ -61,10 +65,14 @@ async function main() {
         byDate.set(g.gameDate, bucket);
       }
     } catch {
-      // skip
+      // skip rookie or unavailable season
     }
   });
 
+  return { seasonId, loadedPlayers, byDate, gaaData };
+}
+
+function evaluateSeason({ seasonId, loadedPlayers, byDate, gaaData }, weights = DEFAULT_WEIGHTS) {
   const makeStats = () => ({
     slates: 0,
     predictions: 0,
@@ -74,27 +82,22 @@ async function main() {
     shotsHits: 0,
     puckpulseBrier: 0,
     gpgBrier: 0,
-    recent: [],
   });
 
-  const tierStats = {
-    1: makeStats(),
-    2: makeStats(),
-    3: makeStats(),
-  };
-
-  let fullTicketsEvaluated = 0;
+  const tierStats = { 1: makeStats(), 2: makeStats(), 3: makeStats() };
+  let fullDays = 0;
   let pp3for3 = 0;
   let gpg3for3 = 0;
-  let ppAnyHit = 0;
-  let gpgAnyHit = 0;
+  let shots3for3 = 0;
+  let ppAny = 0;
+  let gpgAny = 0;
+  let shotsAny = 0;
 
   const dates = [...byDate.keys()].sort();
   for (const date of dates) {
     const dayCandidates = byDate.get(date);
     if (dayCandidates.length < 24) continue;
 
-    // Score every candidate strictly causally using ONLY games prior to `date`
     const evaluated = dayCandidates.map(({ player, target, prior }) => {
       const oppInfo = gaaData.teamGaa.get(target.opponent);
       const analysis = analyzePlayerPatterns({
@@ -108,7 +111,7 @@ async function main() {
         opponentGaa: oppInfo?.gaa ?? null,
         leagueAvgGaa: gaaData.leagueAvgGaa,
         todayDate: target.gameDate,
-        weights: DEFAULT_WEIGHTS,
+        weights,
       });
 
       const gp = prior.length;
@@ -120,19 +123,15 @@ async function main() {
       const actual = target.goals >= 1 ? 1 : 0;
 
       return {
-        name: player.name,
-        team: player.team,
-        opponent: target.opponent,
         actual,
         ppProb: analysis.winProbability,
-        signal: analysis.primarySignal.shortLabel,
         gpg,
         l5Goals,
         spg,
       };
     });
 
-    // Split tonight's players into 3 causal Tims-style tiers using prior G/GP ONLY
+    // Strictly causal 3-tier split using prior G/GP ONLY
     const causalOrder = [...evaluated].sort((a, b) => b.gpg - a.gpg || b.spg - a.spg);
     const third = Math.floor(causalOrder.length / 3);
     const buckets = {
@@ -141,13 +140,13 @@ async function main() {
       3: causalOrder.slice(third * 2),
     };
 
-    let ppDayHits = 0;
-    let gpgDayHits = 0;
+    let ppDay = 0;
+    let gpgDay = 0;
+    let shotsDay = 0;
 
     for (const num of [1, 2, 3]) {
       const pool = buckets[num];
       const st = tierStats[num];
-
       for (const c of pool) {
         st.puckpulseBrier += (c.ppProb - c.actual) ** 2;
         st.gpgBrier += (Math.min(0.85, Math.max(0.02, 1 - Math.exp(-c.gpg))) - c.actual) ** 2;
@@ -160,70 +159,141 @@ async function main() {
       const bySpg = [...pool].sort((a, b) => b.spg - a.spg)[0];
 
       st.slates++;
-      if (byPP.actual) { st.puckpulseHits++; ppDayHits++; }
-      if (byGpg.actual) { st.gpgHits++; gpgDayHits++; }
+      if (byPP.actual) { st.puckpulseHits++; ppDay++; }
+      if (byGpg.actual) { st.gpgHits++; gpgDay++; }
       if (byL5.actual) st.l5TrendHits++;
-      if (bySpg.actual) st.shotsHits++;
-
-      if (date >= '2026-12-27') {
-        st.recent.push({
-          date,
-          puckpulse: `${byPP.name} (${Math.round(byPP.ppProb * 100)}%, ${byPP.signal}) -> ${byPP.actual ? 'SCORED' : '0G'}`,
-          competitorGpg: `${byGpg.name} (${byGpg.gpg.toFixed(2)} G/GP) -> ${byGpg.actual ? 'SCORED' : '0G'}`,
-        });
-      }
+      if (bySpg.actual) { st.shotsHits++; shotsDay++; }
     }
 
-    fullTicketsEvaluated++;
-    if (ppDayHits === 3) pp3for3++;
-    if (gpgDayHits === 3) gpg3for3++;
-    if (ppDayHits >= 1) ppAnyHit++;
-    if (gpgDayHits >= 1) gpgAnyHit++;
+    fullDays++;
+    if (ppDay === 3) pp3for3++;
+    if (gpgDay === 3) gpg3for3++;
+    if (shotsDay === 3) shots3for3++;
+    if (ppDay >= 1) ppAny++;
+    if (gpgDay >= 1) gpgAny++;
+    if (shotsDay >= 1) shotsAny++;
   }
 
   const fmt = (st) => ({
     slates: st.slates,
     predictions: st.predictions,
-    puckpulseHitPct: Number(((st.puckpulseHits / st.slates) * 100).toFixed(2)),
-    gpgHitPct: Number(((st.gpgHits / st.slates) * 100).toFixed(2)),
-    l5TrendHitPct: Number(((st.l5TrendHits / st.slates) * 100).toFixed(2)),
-    shotsHitPct: Number(((st.shotsHits / st.slates) * 100).toFixed(2)),
-    liftVsGpgPct: Number((((st.puckpulseHits - st.gpgHits) / st.slates) * 100).toFixed(2)),
-    puckpulseBrier: Number((st.puckpulseBrier / st.predictions).toFixed(4)),
+    ppPct: Number(((st.puckpulseHits / st.slates) * 100).toFixed(2)),
+    gpgPct: Number(((st.gpgHits / st.slates) * 100).toFixed(2)),
+    l5Pct: Number(((st.l5TrendHits / st.slates) * 100).toFixed(2)),
+    shotsPct: Number(((st.shotsHits / st.slates) * 100).toFixed(2)),
+    liftVsGpg: Number((((st.puckpulseHits - st.gpgHits) / st.slates) * 100).toFixed(2)),
+    ppBrier: Number((st.puckpulseBrier / st.predictions).toFixed(4)),
     gpgBrier: Number((st.gpgBrier / st.predictions).toFixed(4)),
-    recent: st.recent.slice(-4),
   });
 
   const totSlates = tierStats[1].slates + tierStats[2].slates + tierStats[3].slates;
+  const totPreds = tierStats[1].predictions + tierStats[2].predictions + tierStats[3].predictions;
   const totPP = tierStats[1].puckpulseHits + tierStats[2].puckpulseHits + tierStats[3].puckpulseHits;
   const totGpg = tierStats[1].gpgHits + tierStats[2].gpgHits + tierStats[3].gpgHits;
   const totL5 = tierStats[1].l5TrendHits + tierStats[2].l5TrendHits + tierStats[3].l5TrendHits;
   const totSpg = tierStats[1].shotsHits + tierStats[2].shotsHits + tierStats[3].shotsHits;
 
+  return {
+    seasonId,
+    loadedPlayers,
+    fullDays,
+    totSlates,
+    totPreds,
+    totPP,
+    totGpg,
+    totL5,
+    totSpg,
+    ppAny,
+    gpgAny,
+    shotsAny,
+    pp3for3,
+    gpg3for3,
+    shots3for3,
+    summary: {
+      streakKeepPct: {
+        puckpulse: Number(((ppAny / fullDays) * 100).toFixed(2)),
+        gpg: Number(((gpgAny / fullDays) * 100).toFixed(2)),
+        shots: Number(((shotsAny / fullDays) * 100).toFixed(2)),
+      },
+      perfect3for3: { puckpulse: pp3for3, gpg: gpg3for3, shots: shots3for3 },
+      all3CombinedPct: {
+        puckpulse: Number(((totPP / totSlates) * 100).toFixed(2)),
+        gpg: Number(((totGpg / totSlates) * 100).toFixed(2)),
+        l5Trend: Number(((totL5 / totSlates) * 100).toFixed(2)),
+        shots: Number(((totSpg / totSlates) * 100).toFixed(2)),
+        liftVsGpg: Number((((totPP - totGpg) / totSlates) * 100).toFixed(2)),
+      },
+      tiers: {
+        pick1: fmt(tierStats[1]),
+        pick2: fmt(tierStats[2]),
+        pick3: fmt(tierStats[3]),
+      },
+    },
+  };
+}
+
+async function main() {
+  console.log('Fetching active NHL forwards across 24 teams...');
+  const sampleTeams = ALL_NHL_TEAMS.slice(0, 24);
+  const clubLists = await mapWithConcurrency(sampleTeams, 6, (t) =>
+    fetchTeamClubStats(t).catch(() => [])
+  );
+
+  const skaters = clubLists
+    .flat()
+    .filter((p) => p.position === 'F' && p.seasonGp >= 15)
+    .sort((a, b) => b.seasonGpg - a.seasonGpg);
+
+  const step = Math.max(1, Math.floor(skaters.length / 180));
+  const selected = [];
+  for (let i = 0; i < skaters.length && selected.length < 180; i += step) {
+    selected.push(skaters[i]);
+  }
+
+  console.log(`Loading BOTH 2025-26 full season AND 2026-27 season logs for ${selected.length} forwards...`);
+  const [data2526, data2627] = await Promise.all([
+    fetchSeasonData('20252026', selected),
+    fetchSeasonData('20262027', selected),
+  ]);
+
+  const res2526 = evaluateSeason(data2526, DEFAULT_WEIGHTS);
+  const res2627 = evaluateSeason(data2627, DEFAULT_WEIGHTS);
+
+  const combinedDays = res2526.fullDays + res2627.fullDays;
+  const combinedSlates = res2526.totSlates + res2627.totSlates;
+  const combinedPreds = res2526.totPreds + res2627.totPreds;
+  const combinedPP = res2526.totPP + res2627.totPP;
+  const combinedGpg = res2526.totGpg + res2627.totGpg;
+  const combinedL5 = res2526.totL5 + res2627.totL5;
+  const combinedShots = res2526.totSpg + res2627.totSpg;
+
   console.log(
     JSON.stringify(
       {
-        mode: 'strictly-causal-3-tier-nhl-2026-27',
-        loadedPlayers,
-        fullTicketDays: fullTicketsEvaluated,
-        streakKeepRate_AtLeast1GoalOf3: {
-          puckpulsePct: Number(((ppAnyHit / fullTicketsEvaluated) * 100).toFixed(2)),
-          competitorGpgPct: Number(((gpgAnyHit / fullTicketsEvaluated) * 100).toFixed(2)),
+        twoSeasonCombined: {
+          fullGameDays: combinedDays,
+          totalTierSlates: combinedSlates,
+          totalPredictions: combinedPreds,
+          streakKeepPct: {
+            puckpulse: Number((((res2526.ppAny + res2627.ppAny) / combinedDays) * 100).toFixed(2)),
+            gpg: Number((((res2526.gpgAny + res2627.gpgAny) / combinedDays) * 100).toFixed(2)),
+            shots: Number((((res2526.shotsAny + res2627.shotsAny) / combinedDays) * 100).toFixed(2)),
+          },
+          perfect3for3: {
+            puckpulse: res2526.pp3for3 + res2627.pp3for3,
+            gpg: res2526.gpg3for3 + res2627.gpg3for3,
+            shots: res2526.shots3for3 + res2627.shots3for3,
+          },
+          pickAccuracyPct: {
+            puckpulse: Number(((combinedPP / combinedSlates) * 100).toFixed(2)),
+            gpg: Number(((combinedGpg / combinedSlates) * 100).toFixed(2)),
+            l5Trend: Number(((combinedL5 / combinedSlates) * 100).toFixed(2)),
+            shots: Number(((combinedShots / combinedSlates) * 100).toFixed(2)),
+            liftVsGpg: Number((((combinedPP - combinedGpg) / combinedSlates) * 100).toFixed(2)),
+          },
         },
-        perfect3for3Days: { puckpulse: pp3for3, competitorGpg: gpg3for3 },
-        combinedAcrossAll3Lists: {
-          totalPickSlates: totSlates,
-          puckpulsePct: Number(((totPP / totSlates) * 100).toFixed(2)),
-          competitorGpgPct: Number(((totGpg / totSlates) * 100).toFixed(2)),
-          competitorL5TrendPct: Number(((totL5 / totSlates) * 100).toFixed(2)),
-          competitorShotsPct: Number(((totSpg / totSlates) * 100).toFixed(2)),
-          liftVsGpgPct: Number((((totPP - totGpg) / totSlates) * 100).toFixed(2)),
-        },
-        tiers: {
-          pick1_stars: fmt(tierStats[1]),
-          pick2_secondary: fmt(tierStats[2]),
-          pick3_depth: fmt(tierStats[3]),
-        },
+        season_2025_2026: res2526.summary,
+        season_2026_2027: res2627.summary,
       },
       null,
       2

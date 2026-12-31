@@ -66,7 +66,7 @@ test('Post-Goal Momentum (Repeat Scorer) beats equal-baseline non-repeater after
     'Repeater should have higher smoothed repeat rate'
   );
   assert.ok(
-    repeater.winProbability > cooldown.winProbability + 0.05,
+    repeater.winProbability > cooldown.winProbability + 0.02,
     `Expected repeater (${repeater.winProbability}) > cooldown (${cooldown.winProbability})`
   );
   assert.ok(

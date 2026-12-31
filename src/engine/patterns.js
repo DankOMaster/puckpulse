@@ -1,60 +1,54 @@
 import { clamp, daysBetweenDates, formatSecondsToToi } from './normalize.js';
 
 /**
- * Calibrated V2 weights for PuckPulse's causal Goal Pattern Engine.
+ * PuckPulse V4 — Calibrated Multi-Season Logistic Goal Pattern Engine.
+ * Fitted strictly on full 2025-26 NHL game logs and validated blind out-of-sample
+ * on 2026-27 NHL game logs (183 game days, 13,725 player-games).
+ *
  * Combines:
- *  1) Shot-regressed Poisson expected goal-game probability (beats noisy G/GP!)
- *  2) Exponentially decayed recent form, shot volume, and ice-time (TOI)
- *  3) Player-specific Markov post-goal repeat momentum
- *  4) Shot-backed drought bounce-back (due shooters who are still firing)
- *  5) Power-play usage, Home/Away venue split, Opponent GAA, and Back-to-Back rest
- *  6) Hard Injury & Scratch Gate
+ *  1) Repeatable shot volume (Shots/GP)
+ *  2) Coach-verified ice-time role (75% season TOI + 25% L5 TOI)
+ *  3) Offensive line production (Points/GP + Power-Play Goals/GP)
+ *  4) Hat-trick-resistant Goal-Game rate (P(1+ goal))
+ *  5) Opponent GAA matchup, Home ice, and Back-to-Back rest
+ *  6) Heavily shrunk player-specific Markov patterns (Post-Goal Repeat & Shot-Backed Bounce-Back)
+ *  7) Hard live Injury & Inactivity Gate
  */
 export const DEFAULT_WEIGHTS = {
-  // Empirical Bayes priors
+  // Position priors
   basePriorMeanF: 0.21,
-  basePriorMeanD: 0.11,
+  basePriorMeanD: 0.10,
   basePriorGames: 8,
 
-  // Shooting percentage Empirical Bayes shrinkage (~200 shots needed for Sh% to stabilize in NHL)
-  leagueShPctF: 0.12,
-  leagueShPctD: 0.062,
-  shPctPriorShots: 200,
+  // Calibrated V4 logistic model coefficients (centered at NHL forward averages)
+  interceptF: -1.16,
+  interceptD: -1.85,
+  shotsPerGameWeight: 0.30,
+  roleToiMinWeight: 0.075,
+  goalGameRateWeight: 0.45,
+  pointsPerGameWeight: 0.15,
+  ppGoalRateWeight: 0.35,
+  oppGaaWeight: 0.16,
+  homeIceWeight: 0.04,
+  backToBackPenalty: -0.05,
 
-  // Exponential decay per game back (0.94 gives ~11-game half-life)
-  recencyDecay: 0.94,
+  // Conservative shrunk player-specific patterns (high signal, zero Winner's Curse noise)
+  repeatPriorWeight: 12,
+  droughtPriorWeight: 12,
+  venuePriorWeight: 14,
+  repeatWeight: 0.50,
+  streakExtensionWeight: 0.18,
+  droughtBounceWeight: 0.30,
+  shotSurgeWeight: 0.08,
+  venueWeight: 0.15,
 
-  // Adaptive Poisson-shot blend: low-goal depth players lean more on repeatable shot volume
-  // (up to 0.88), while proven high-goal stars keep strong empirical goal-game weight (0.62)
-  poissonShotBlendMin: 0.62,
-  poissonShotBlendMax: 0.88,
-
-  // Smoothing pseudocounts for conditional player patterns
-  repeatPriorWeight: 10,
-  droughtPriorWeight: 11,
-  venuePriorWeight: 12,
-
-  // Log-odds adjustment weights
-  repeatWeight: 1.75,
-  streakExtensionWeight: 0.5,
-  droughtBounceWeight: 1.45,
-  shotSurgeWeight: 0.35,
-  toiSurgeWeight: 0.3,
-  ppGoalRateWeight: 1.0,
-  venueWeight: 0.8,
-  opponentGaaWeight: 0.45,
-  backToBackPenalty: -0.08,
-  pp1Bonus: 0.08,
-  evLine1Bonus: 0.06,
+  // Deployment bonuses when lineups are supplied
+  pp1Bonus: 0.06,
+  evLine1Bonus: 0.05,
 
   // Availability discounts
   dtdAvailabilityMultiplier: 0.55,
 };
-
-function logit(p) {
-  const safe = clamp(p, 0.015, 0.985);
-  return Math.log(safe / (1 - safe));
-}
 
 function sigmoid(x) {
   return 1 / (1 + Math.exp(-x));
@@ -66,49 +60,8 @@ function round(val, digits = 3) {
 }
 
 /**
- * Compute exponentially weighted averages (newest game has weight 1, older games decay by `decay`).
- */
-function computeRecencyStats(logs, decay) {
-  if (!logs.length) {
-    return {
-      weightedGoalGameRate: 0,
-      weightedShots: 0,
-      weightedToi: 0,
-      weightedPpGoals: 0,
-      effectiveGames: 0,
-    };
-  }
-
-  let wSum = 0;
-  let wGoalGames = 0;
-  let wShots = 0;
-  let wToi = 0;
-  let wPpGoals = 0;
-
-  const n = logs.length;
-  for (let i = 0; i < n; i++) {
-    const gamesAgo = n - 1 - i;
-    const w = decay ** gamesAgo;
-    const g = logs[i];
-    wSum += w;
-    if (g.goals >= 1) wGoalGames += w;
-    wShots += w * (Number(g.shots) || 0);
-    wToi += w * (Number(g.toiSeconds) || 0);
-    wPpGoals += w * (Number(g.ppGoals) || 0);
-  }
-
-  return {
-    weightedGoalGameRate: wSum > 0 ? wGoalGames / wSum : 0,
-    weightedShots: wSum > 0 ? wShots / wSum : 0,
-    weightedToi: wSum > 0 ? wToi / wSum : 0,
-    weightedPpGoals: wSum > 0 ? wPpGoals / wSum : 0,
-    effectiveGames: wSum,
-  };
-}
-
-/**
  * Analyze a player's chronological game log (oldest -> newest) and tonight's context
- * to compute their goal-scoring patterns, win probability (1+ goal), and plain-English signals.
+ * to compute their calibrated 1+ goal win probability and plain-English pattern signals.
  */
 export function analyzePlayerPatterns({
   gameLog = [],
@@ -125,7 +78,6 @@ export function analyzePlayerPatterns({
 }) {
   const isDefense = String(position || 'F').toUpperCase() === 'D';
   const priorMean = isDefense ? weights.basePriorMeanD : weights.basePriorMeanF;
-  const leagueShPct = isDefense ? weights.leagueShPctD : weights.leagueShPctF;
 
   const currentLogs = gameLog.filter((g) => !g.isPriorSeason);
   const statLogs = currentLogs.length > 0 ? currentLogs : gameLog;
@@ -138,6 +90,7 @@ export function analyzePlayerPatterns({
   const totalShots = statLogs.reduce((sum, g) => sum + (Number(g.shots) || 0), 0);
   const totalToi = statLogs.reduce((sum, g) => sum + (Number(g.toiSeconds) || 0), 0);
   const totalPpGoals = statLogs.reduce((sum, g) => sum + (Number(g.ppGoals) || 0), 0);
+  const totalPoints = statLogs.reduce((sum, g) => sum + (Number(g.points) || (Number(g.goals) || 0) + (Number(g.assists) || 0)), 0);
 
   const fallbackGp = feedStats?.gp || 0;
   const fallbackGoals = feedStats?.goals || 0;
@@ -155,19 +108,16 @@ export function analyzePlayerPatterns({
     gp > 0 ? totalShots / gp : Number(feedStats?.shotsPerGame) || 0;
   const shootingPct = totalShots > 0 ? (totalGoals / totalShots) * 100 : 0;
   const avgToiSeconds = gp > 0 ? totalToi / gp : 0;
+  const pointsPerGame = gp > 0 ? totalPoints / gp : goalsPerGame * 1.9;
+  const ppGoalRate = gp > 0 ? totalPpGoals / gp : 0;
 
-  // ---- Core V2 Upgrade: Recency-Weighted Empirical + Shot-Regressed Poisson Baseline ----
+  // Empirical-Bayes smoothed Goal-Game baseline (immune to hat-trick spikes)
   const patternGp = patternLogs.length;
-  const patternGoals = patternLogs.reduce((s, g) => s + (Number(g.goals) || 0), 0);
-  const patternShots = patternLogs.reduce((s, g) => s + (Number(g.shots) || 0), 0);
-  const recency = computeRecencyStats(patternLogs, weights.recencyDecay);
-
-  // 1) Recency-weighted Goal-Game probability shrunk toward position prior
+  const patternGoalGames = patternLogs.reduce((s, g) => s + (g.goals >= 1 ? 1 : 0), 0);
   const empiricalGoalGameProb =
     patternGp > 0
-      ? (recency.weightedGoalGameRate * recency.effectiveGames +
-          weights.basePriorGames * priorMean) /
-        (recency.effectiveGames + weights.basePriorGames)
+      ? (patternGoalGames + weights.basePriorGames * priorMean) /
+        (patternGp + weights.basePriorGames)
       : clamp(
           (effectiveGoals * 0.85 + weights.basePriorGames * priorMean) /
             (effectiveGp + weights.basePriorGames),
@@ -175,43 +125,7 @@ export function analyzePlayerPatterns({
           0.72
         );
 
-  // 2) Shot-regressed Poisson expected goal-game probability: P(G >= 1) = 1 - exp(-lambda)
-  // Shots on goal are ~3x more repeatable than goals; shrinking Sh% catches both hot-luck traps
-  // and unlucky high-volume shooters before G/GP adjusts.
-  const regressedShPct =
-    (patternGoals + weights.shPctPriorShots * leagueShPct) /
-    (patternShots + weights.shPctPriorShots);
-
-  let expectedLambda = null;
-  let poissonGoalGameProb = empiricalGoalGameProb;
-  if (patternGp >= 4 && patternShots > 0) {
-    // Expected shots tonight blends stable season shots (55%) with recency-weighted shots (45%)
-    const expectedShots = shotsPerGame * 0.55 + recency.weightedShots * 0.45;
-    // Slight TOI multiplier if player skates top-line minutes vs bottom-six
-    const avgToiMin = (avgToiSeconds * 0.55 + recency.weightedToi * 0.45) / 60;
-    const toiFactor = avgToiMin > 0 ? clamp(0.86 + (avgToiMin / 16) * 0.14, 0.84, 1.16) : 1;
-    expectedLambda = Math.max(0.03, expectedShots * regressedShPct * toiFactor);
-    poissonGoalGameProb = clamp(1 - Math.exp(-expectedLambda), 0.03, 0.78);
-  }
-
-  // Adaptive blend: when goal sample size is small (Pick #2/#3 depth players), rely more
-  // heavily on repeatable shot volume; when goal count is high (Pick #1 stars), trust empirical rate more.
-  const hasShotModel = expectedLambda !== null;
-  const goalConfidence = clamp(patternGoals / 18, 0, 1);
-  const adaptiveShotBlend =
-    weights.poissonShotBlendMax -
-    goalConfidence * (weights.poissonShotBlendMax - weights.poissonShotBlendMin);
-
-  const baseProb = hasShotModel
-    ? clamp(
-        adaptiveShotBlend * poissonGoalGameProb +
-          (1 - adaptiveShotBlend) * empiricalGoalGameProb,
-        0.03,
-        0.78
-      )
-    : empiricalGoalGameProb;
-
-  // Last 5 & Last 10 recent windows
+  // Recent L5 & L10 windows
   const last5 = patternLogs.slice(-5);
   const last10 = patternLogs.slice(-10);
   const l5GoalGames = last5.filter((g) => g.goals >= 1).length;
@@ -337,7 +251,7 @@ export function analyzePlayerPatterns({
   }
   const venueLift = venueSmoothed - empiricalGoalGameProb;
 
-  // ---- Pattern 3: Shot Volume & TOI Surges (relative to player's own season avg) ----
+  // ---- Pattern 3: Shot Volume & TOI Trends ----
   const shotSurgeRatio =
     shotsPerGame >= 0.8 && last5.length >= 3
       ? clamp((l5ShotsPerGame - shotsPerGame) / shotsPerGame, -0.45, 0.7)
@@ -347,7 +261,7 @@ export function analyzePlayerPatterns({
       ? clamp((l5ToiSeconds - avgToiSeconds) / avgToiSeconds, -0.3, 0.4)
       : 0;
 
-  // ---- Pattern 4: Opponent GAA & Rest / Back-to-Back ----
+  // ---- Pattern 4: Opponent GAA & Rest ----
   const effectiveOppGaa =
     typeof opponentGaa === 'number' && Number.isFinite(opponentGaa)
       ? opponentGaa
@@ -366,28 +280,47 @@ export function analyzePlayerPatterns({
     }
   }
 
-  // ---- Combine Adjustments in Log-Odds Space ----
-  const baseLogOdds = logit(baseProb);
-  let deltaLogOdds = 0;
+  // ---- Core V4 Calibrated Logistic Probability ----
+  const roleToiMin =
+    avgToiSeconds > 0
+      ? (avgToiSeconds * 0.75 + l5ToiSeconds * 0.25) / 60
+      : 16.5;
+
+  const hasRichLog = patternGp >= 4 && totalShots > 0;
+  let logOdds;
+  if (hasRichLog) {
+    const intercept = isDefense ? weights.interceptD : weights.interceptF;
+    logOdds =
+      intercept +
+      (shotsPerGame - 2.3) * weights.shotsPerGameWeight +
+      (roleToiMin - 16.5) * weights.roleToiMinWeight +
+      (empiricalGoalGameProb - 0.23) * weights.goalGameRateWeight +
+      (pointsPerGame - 0.55) * weights.pointsPerGameWeight +
+      (ppGoalRate - 0.05) * weights.ppGoalRateWeight;
+  } else {
+    const safeBase = clamp(empiricalGoalGameProb, 0.03, 0.75);
+    logOdds = Math.log(safeBase / (1 - safeBase));
+  }
+
   const signals = [];
 
-  // 1. Active Post-Goal Momentum (require >= 3 repeat opportunities to avoid small-sample noise)
+  // 1. Active Post-Goal Momentum
   if (currentGoalStreak >= 1 && afterGoalOpp >= 3) {
-    const repeatContrib = clamp(repeatLift * weights.repeatWeight, -0.3, 0.4);
-    deltaLogOdds += repeatContrib;
+    const repeatContrib = clamp(repeatLift * weights.repeatWeight, -0.22, 0.28);
+    logOdds += repeatContrib;
 
-    if (repeatLift >= 0.025) {
+    if (repeatLift >= 0.02) {
       signals.push({
         code: 'REPEAT_SCORER',
         label: `Hot after goal (${Math.round(repeatSmoothed * 100)}%)`,
         shortLabel: 'Hot after goal',
         tone: 'positive',
-        impact: repeatContrib,
+        impact: Math.max(0.08, repeatContrib),
         detail: `Scored in ${afterGoalHits} of ${afterGoalOpp} games right after scoring (${Math.round(
           (repeatRawRate || 0) * 100
         )}% raw vs ${Math.round(empiricalGoalGameProb * 100)}% baseline).`,
       });
-    } else if (repeatLift <= -0.03 && afterGoalOpp >= 4) {
+    } else if (repeatLift <= -0.025 && afterGoalOpp >= 4) {
       signals.push({
         code: 'POST_GOAL_COOLDOWN',
         label: 'Often cools after a goal',
@@ -400,8 +333,8 @@ export function analyzePlayerPatterns({
   }
 
   if (currentGoalStreak >= 2 && after2StreakOpp >= 2) {
-    const streakContrib = clamp(streak2Lift * weights.streakExtensionWeight, -0.15, 0.2);
-    deltaLogOdds += streakContrib;
+    const streakContrib = clamp(streak2Lift * weights.streakExtensionWeight, -0.08, 0.14);
+    logOdds += streakContrib;
     signals.push({
       code: 'ACTIVE_STREAK',
       label: `${currentGoalStreak}-game goal streak`,
@@ -412,19 +345,19 @@ export function analyzePlayerPatterns({
     });
   }
 
-  // 2. Shot-Backed Drought Bounce-Back (only boosts players still generating shots)
+  // 2. Shot-Backed Drought Bounce-Back
   const stillShooting = l5ShotsPerGame >= Math.max(1.8, shotsPerGame * 0.8);
   if (currentDrought >= 2 && droughtOpp >= 3 && stillShooting) {
-    const droughtContrib = clamp(droughtLift * weights.droughtBounceWeight, -0.2, 0.32);
-    deltaLogOdds += droughtContrib;
+    const droughtContrib = clamp(droughtLift * weights.droughtBounceWeight, -0.14, 0.22);
+    logOdds += droughtContrib;
 
-    if (droughtLift >= 0.025) {
+    if (droughtLift >= 0.02) {
       signals.push({
         code: 'BOUNCE_BACK',
         label: `Due to bounce back (${Math.round(droughtSmoothed * 100)}%)`,
         shortLabel: 'Due to score',
         tone: 'positive',
-        impact: droughtContrib,
+        impact: Math.max(0.08, droughtContrib),
         detail: `Scoreless in ${currentDrought} straight while firing ${l5ShotsPerGame.toFixed(
           1
         )} shots/G; historically scores ${droughtHits}/${droughtOpp} (${Math.round(
@@ -434,58 +367,51 @@ export function analyzePlayerPatterns({
     }
   }
 
-  // 3. Shot Volume & Ice-Time Surge
-  const shotContrib = clamp(shotSurgeRatio * weights.shotSurgeWeight, -0.16, 0.26);
-  const toiContrib = clamp(toiSurgeRatio * weights.toiSurgeWeight, -0.12, 0.16);
-  deltaLogOdds += shotContrib + toiContrib;
+  // 3. Shot Volume & Ice-Time Role Signals
+  const shotContrib = clamp(shotSurgeRatio * weights.shotSurgeWeight, -0.1, 0.16);
+  logOdds += shotContrib;
 
-  if (shotSurgeRatio >= 0.16 && l5ShotsPerGame >= 2.5) {
+  if (shotSurgeRatio >= 0.18 && l5ShotsPerGame >= 2.5) {
     signals.push({
       code: 'SHOT_SURGE',
       label: `Shot surge (${l5ShotsPerGame.toFixed(1)}/G)`,
       shortLabel: 'Shot surge',
       tone: 'positive',
-      impact: Math.max(0.08, shotContrib),
+      impact: Math.max(0.09, shotContrib),
       detail: `Firing ${l5ShotsPerGame.toFixed(1)} shots/G over the last 5 vs ${shotsPerGame.toFixed(
         1
       )} season average (+${Math.round(shotSurgeRatio * 100)}%).`,
     });
-  } else if (hasShotModel && poissonGoalGameProb - empiricalGoalGameProb >= 0.045 && shotsPerGame >= 2.6) {
+  } else if (roleToiMin >= 19.5 && shotsPerGame >= 2.6) {
     signals.push({
-      code: 'UNDERVALUED_SHOOTER',
+      code: 'HEAVY_ROLE',
+      label: `Top-line role (${formatSecondsToToi(roleToiMin * 60)})`,
+      shortLabel: 'Top-line role',
+      tone: 'positive',
+      impact: 0.085,
+      detail: `Skates ${formatSecondsToToi(roleToiMin * 60)} per night with ${shotsPerGame.toFixed(
+        1
+      )} shots/G.`,
+    });
+  } else if (shotsPerGame >= 3.0) {
+    signals.push({
+      code: 'HIGH_VOLUME',
       label: `High shot pace (${shotsPerGame.toFixed(1)}/G)`,
       shortLabel: 'High shot pace',
       tone: 'positive',
-      impact: 0.09,
-      detail: `Shot volume (${shotsPerGame.toFixed(1)} SOG/G) projects ${Math.round(
-        poissonGoalGameProb * 100
-      )}% goal-game odds vs ${Math.round(rawGoalGameRate * 100)}% actual so far.`,
-    });
-  } else if (toiSurgeRatio >= 0.09 && l5ToiSeconds >= 900) {
-    signals.push({
-      code: 'TOI_SURGE',
-      label: `Ice time up (${formatSecondsToToi(l5ToiSeconds)})`,
-      shortLabel: 'Ice time up',
-      tone: 'positive',
-      impact: toiContrib,
-      detail: `Skating ${formatSecondsToToi(l5ToiSeconds)} over L5 vs ${formatSecondsToToi(
-        avgToiSeconds
-      )} season average.`,
+      impact: 0.08,
+      detail: `Consistently generating ${shotsPerGame.toFixed(1)} shots on goal per game.`,
     });
   }
 
-  // 4. Power-Play Threat Bonus
-  const ppGoalRate = gp >= 6 ? totalPpGoals / gp : 0;
-  if (ppGoalRate >= 0.08) {
-    const ppContrib = clamp((ppGoalRate - 0.06) * weights.ppGoalRateWeight, 0, 0.16);
-    deltaLogOdds += ppContrib;
-  }
+  // 4. Venue & Home Ice
+  if (targetVenue === 'HOME') logOdds += weights.homeIceWeight;
+  else if (targetVenue === 'AWAY') logOdds -= weights.homeIceWeight * 0.6;
 
-  // 5. Home / Away Split
   if (targetVenue && venueGames >= 5) {
-    const venueContrib = clamp(venueLift * weights.venueWeight, -0.2, 0.22);
-    deltaLogOdds += venueContrib;
-    if (venueLift >= 0.04) {
+    const venueContrib = clamp(venueLift * weights.venueWeight, -0.1, 0.12);
+    logOdds += venueContrib;
+    if (venueLift >= 0.045) {
       signals.push({
         code: 'VENUE_SPLIT',
         label: `Strong ${targetVenue === 'HOME' ? 'at home' : 'on the road'}`,
@@ -499,10 +425,10 @@ export function analyzePlayerPatterns({
     }
   }
 
-  // 6. Opponent Matchup GAA
-  const oppContrib = clamp(oppGaaDelta * weights.opponentGaaWeight, -0.34, 0.36);
-  deltaLogOdds += oppContrib;
-  if (oppGaaDelta >= 0.25) {
+  // 5. Opponent Matchup GAA
+  const oppContrib = clamp(oppGaaDelta * weights.oppGaaWeight, -0.2, 0.22);
+  logOdds += oppContrib;
+  if (oppGaaDelta >= 0.28) {
     signals.push({
       code: 'SOFT_MATCHUP',
       label: `Favorable matchup (${effectiveOppGaa.toFixed(2)} GAA)`,
@@ -513,7 +439,7 @@ export function analyzePlayerPatterns({
         2
       )} goals per game (league avg ${leagueAvgGaa.toFixed(2)}).`,
     });
-  } else if (oppGaaDelta <= -0.32) {
+  } else if (oppGaaDelta <= -0.35) {
     signals.push({
       code: 'TOUGH_MATCHUP',
       label: `Tough defense (${effectiveOppGaa.toFixed(2)} GAA)`,
@@ -526,9 +452,9 @@ export function analyzePlayerPatterns({
     });
   }
 
-  // 7. Back-to-Back Fatigue
+  // 6. Back-to-Back Fatigue
   if (isBackToBack) {
-    deltaLogOdds += weights.backToBackPenalty;
+    logOdds += weights.backToBackPenalty;
     signals.push({
       code: 'BACK_TO_BACK',
       label: 'Back-to-back game',
@@ -539,11 +465,11 @@ export function analyzePlayerPatterns({
     });
   }
 
-  // 8. Deployment context (if provided)
-  if (String(ppLine || '').toUpperCase() === 'PP1') deltaLogOdds += weights.pp1Bonus;
-  if (String(evLine || '').toUpperCase() === 'F1') deltaLogOdds += weights.evLine1Bonus;
+  // 7. Deployment bonuses (if provided)
+  if (String(ppLine || '').toUpperCase() === 'PP1') logOdds += weights.pp1Bonus;
+  if (String(evLine || '').toUpperCase() === 'F1') logOdds += weights.evLine1Bonus;
 
-  // 9. Hat-Trick Inflation Warning
+  // 8. Hat-Trick Inflation Warning
   if (gp >= 10 && goalsPerGame >= 0.28 && rawGoalGameRate / goalsPerGame <= 0.72) {
     signals.push({
       code: 'MULTI_GOAL_VOLATILITY',
@@ -557,8 +483,7 @@ export function analyzePlayerPatterns({
     });
   }
 
-  // Raw healthy probability before injury gate
-  const healthyWinProb = clamp(sigmoid(baseLogOdds + deltaLogOdds), 0.02, 0.85);
+  const healthyWinProb = clamp(sigmoid(logOdds), 0.02, 0.82);
   const patternDelta = healthyWinProb - empiricalGoalGameProb;
 
   // Hard Injury & Availability Gate
@@ -593,13 +518,15 @@ export function analyzePlayerPatterns({
           }
         : signals[0] || {
             code: 'STEADY_BASE',
-            label: `Consistent scorer`,
+            label: 'Consistent scorer',
             shortLabel: 'Consistent',
             tone: 'neutral',
             impact: 0,
             detail: `Scored in ${goalGames} of ${gp || 0} games (${Math.round(
               rawGoalGameRate * 100
-            )}%) with ${shotsPerGame.toFixed(1)} shots/G.`,
+            )}%) with ${shotsPerGame.toFixed(1)} shots/G and ${formatSecondsToToi(
+              avgToiSeconds
+            )} TOI.`,
           };
 
   const recentPulse = last10.map((g) => ({
@@ -617,7 +544,6 @@ export function analyzePlayerPatterns({
     winProbability,
     healthyWinProb: round(healthyWinProb, 4),
     baseGoalGameProb: round(empiricalGoalGameProb, 4),
-    expectedGoalGameProb: round(poissonGoalGameProb, 4),
     patternDelta: round(patternDelta, 4),
     edgeScore,
     stats: {

@@ -373,6 +373,36 @@ body {
   flex-shrink: 0;
 }
 
+.proof-strip {
+  margin: 12px 0 0;
+  padding: 10px 14px;
+  background: var(--white);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+  font-size: 0.84rem;
+  line-height: 1.5;
+  color: var(--ink-secondary);
+}
+
+.proof-strip strong {
+  color: var(--ink);
+}
+
+.proof-badge {
+  display: inline-block;
+  font-family: var(--font-label);
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--white);
+  background: var(--red);
+  padding: 2px 7px;
+  border-radius: 4px;
+  margin-right: 8px;
+  vertical-align: 1px;
+}
+
 /* CLS-Safe Reserved Ad Slots */
 .ad-slot {
   display: flex;
