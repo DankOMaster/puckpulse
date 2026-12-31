@@ -1,7 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
-  <rect width="64" height="64" rx="14" fill="#0F1C2E"/>
-  <ellipse cx="32" cy="40" rx="18" ry="8" fill="#1C2D45" stroke="#EEF2F7" stroke-width="2.5"/>
-  <path d="M14 40v6c0 4.4 8.06 8 18 8s18-3.6 18-8v-6" stroke="#EEF2F7" stroke-width="2.5"/>
-  <polyline points="14,27 24,27 28,14 35,34 40,21 44,27 50,27" stroke="#C81E2B" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
-  <circle cx="40" cy="21" r="2.75" fill="#F5F6F2"/>
+  <rect width="64" height="64" rx="14" fill="#C8102E"/>
+  <ellipse cx="32" cy="42" rx="17" ry="7" fill="#FFFFFF" fill-opacity="0.18" stroke="#FFFFFF" stroke-width="2.6"/>
+  <path d="M15 42v5c0 3.9 7.6 7 17 7s17-3.1 17-7v-5" stroke="#FFFFFF" stroke-width="2.6"/>
+  <polyline points="13,26 23,26 28,13 35,32 40,19 44,26 51,26" stroke="#FFFFFF" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>

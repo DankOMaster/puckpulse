@@ -108,6 +108,7 @@ export async function buildDailyBoard({
 
       const analysis = analyzePlayerPatterns({
         gameLog,
+        position: entry.position,
         matchup,
         opponentGaa: oppInfo?.gaa ?? null,
         leagueAvgGaa: gaaData.leagueAvgGaa,
