@@ -4,7 +4,11 @@ import {
   lastNameKey,
   normalizeTeamAbbrev,
 } from '../engine/normalize.js';
-import { fetchTeamRoster, mapWithConcurrency } from './nhl.js';
+import {
+  fetchTeamRoster,
+  fetchTeamClubStats,
+  mapWithConcurrency,
+} from './nhl.js';
 
 const COMMUNITY_PICKS_URL = 'https://api.hockeychallengehelper.com/api/picks';
 
@@ -155,12 +159,21 @@ export async function fetchCommunityTimsLists(fetcher = fetch, timeoutMs = 6000)
 }
 
 /**
- * Build a roster index of all skaters playing in today's NHL games.
+ * Fetch active skaters with season scoring stats for tonight's playing teams.
+ * Falls back to team rosters if club-stats is unavailable.
  */
-export async function fetchTodayActiveSkaters(teamAbbrevs, fetcher = fetch) {
-  const uniqueTeams = [...new Set(teamAbbrevs.map(normalizeTeamAbbrev).filter(Boolean))];
+export async function fetchTodayActiveSkaters(teamAbbrevs, fetcher = fetch, withStats = false) {
+  // Keep subrequests well inside Cloudflare Workers Free plan limits (50/invocation)
+  const uniqueTeams = [...new Set(teamAbbrevs.map(normalizeTeamAbbrev).filter(Boolean))].slice(
+    0,
+    withStats ? 10 : 14
+  );
   const rosters = await mapWithConcurrency(uniqueTeams, 6, async (team) => {
     try {
+      if (withStats) {
+        const stats = await fetchTeamClubStats(team, fetcher);
+        if (stats.length > 0) return stats;
+      }
       return await fetchTeamRoster(team, fetcher);
     } catch {
       return [];
@@ -279,16 +292,49 @@ function parseSingleLine(line, listNumber) {
 }
 
 /**
- * Build honest 3-tier fallback lists directly from today's NHL rosters
- * when the live Tim's list feed is unavailable.
+ * Build honest 3-tier fallback lists directly from today's NHL club stats
+ * (Tier 1 = elite goal scorers, Tier 2 = secondary scorers, Tier 3 = depth scorers).
  */
-export function buildNhlSlateFallbackLists(rosterSkaters, maxPerList = 10) {
-  // Prefer forwards first for realistic goal-scoring slate, evenly distributed across playing teams
+export function buildNhlSlateFallbackLists(rosterSkaters, maxPerList = 12) {
   const forwards = rosterSkaters.filter((s) => s.position === 'F');
-  const defense = rosterSkaters.filter((s) => s.position === 'D');
-  const pool = [...forwards, ...defense];
+  const pool = forwards.length >= maxPerList * 3 ? forwards : rosterSkaters;
 
-  // Round-robin across teams so every game on tonight's slate gets represented
+  // Sort by season G/GP when club-stats are available so tiers mirror Tim's Pick 1/2/3
+  const hasStats = pool.some((s) => typeof s.seasonGpg === 'number');
+  if (hasStats) {
+    const ranked = [...pool]
+      .filter((s) => (s.seasonGp || 0) >= 8 && (s.seasonGoals || 0) >= 2)
+      .sort((a, b) => (b.seasonGpg || 0) - (a.seasonGpg || 0));
+
+    // Spread cleanly into Tier 1 (top), Tier 2 (mid), Tier 3 (depth) with team variety
+    const takeTier = (slice, listNumber) =>
+      slice.slice(0, maxPerList).map((s) => ({
+        ...s,
+        listNumber,
+        feedStats: {
+          gp: s.seasonGp || null,
+          goals: s.seasonGoals || null,
+          shotsPerGame:
+            s.seasonGp > 0 && s.seasonShots ? s.seasonShots / s.seasonGp : null,
+        },
+      }));
+
+    const tier1End = Math.min(maxPerList, ranked.length);
+    const tier2Start = Math.min(Math.max(tier1End + 6, Math.floor(ranked.length * 0.25)), Math.max(0, ranked.length - maxPerList));
+    const tier3Start = Math.min(Math.max(tier2Start + maxPerList + 6, Math.floor(ranked.length * 0.55)), Math.max(0, ranked.length - maxPerList));
+
+    return {
+      source: 'nhl-slate-fallback',
+      sourceLabel: 'Tonight’s NHL Scoring Tiers (Paste Tim’s exact lists anytime)',
+      lists: {
+        1: takeTier(ranked.slice(0, tier1End), 1),
+        2: takeTier(ranked.slice(tier2Start, tier2Start + maxPerList), 2),
+        3: takeTier(ranked.slice(tier3Start, tier3Start + maxPerList), 3),
+      },
+    };
+  }
+
+  // Roster-only round-robin fallback
   const byTeam = new Map();
   for (const s of pool) {
     const arr = byTeam.get(s.team) || [];
@@ -313,7 +359,7 @@ export function buildNhlSlateFallbackLists(rosterSkaters, maxPerList = 10) {
 
   return {
     source: 'nhl-slate-fallback',
-    sourceLabel: 'Tonight’s NHL Slate (Fallback — paste Tim’s lists to match exact groups)',
+    sourceLabel: 'Tonight’s NHL Slate (Paste Tim’s exact lists anytime)',
     lists: {
       1: ordered.slice(0, maxPerList).map((s) => ({ ...s, listNumber: 1 })),
       2: ordered.slice(maxPerList, maxPerList * 2).map((s) => ({ ...s, listNumber: 2 })),
@@ -363,7 +409,7 @@ export async function loadPickLists({
     }
   }
 
-  // Fallback to tonight's active NHL rosters
-  const skaters = await fetchTodayActiveSkaters(playingTeams, fetcher);
-  return buildNhlSlateFallbackLists(skaters, 10);
+  // Fallback to tonight's active NHL scoring tiers via official club-stats (7 per tier = 21 logs -> <= 35 total subrequests)
+  const skaters = await fetchTodayActiveSkaters(playingTeams, fetcher, true);
+  return buildNhlSlateFallbackLists(skaters, 7);
 }

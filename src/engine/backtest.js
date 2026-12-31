@@ -10,6 +10,8 @@ import { analyzePlayerPatterns, DEFAULT_WEIGHTS } from './patterns.js';
  */
 export function runWalkForwardBacktest({
   playerLogsById,
+  opponentGaaMap = null,
+  leagueAvgGaa = 3.05,
   minPriorGames = 10,
   minCandidatesPerSlate = 4,
   weights = DEFAULT_WEIGHTS,
@@ -45,6 +47,7 @@ export function runWalkForwardBacktest({
     if (candidates.length < minCandidatesPerSlate) continue;
 
     const scored = candidates.map(({ playerId, targetGame, priorLogs }) => {
+      const oppInfo = opponentGaaMap?.get?.(targetGame.opponent);
       const analysis = analyzePlayerPatterns({
         gameLog: priorLogs,
         matchup: {
@@ -52,6 +55,8 @@ export function runWalkForwardBacktest({
           opponent: targetGame.opponent,
           homeAway: targetGame.homeAway,
         },
+        opponentGaa: oppInfo?.gaa ?? null,
+        leagueAvgGaa,
         todayDate: targetGame.gameDate,
         weights,
       });

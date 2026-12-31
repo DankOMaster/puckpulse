@@ -506,8 +506,7 @@ function renderPlayerRow(p, listNum) {
         <div class="player-main">
           <div class="player-name-line">
             <span class="player-name">${esc(p.name)}</span>
-            <span class="team-tag">${esc(p.team || 'NHL')}</span>
-            <span class="team-tag">${esc(p.position)}</span>
+            <span class="team-tag">${esc(p.team || 'NHL')} · ${esc(p.position)}</span>
           </div>
           <div class="player-subline">${esc(oppStr)}${lineStr ? ` · ${esc(lineStr)}` : ''}${p.matchup?.startTimeUTC ? ` · ${esc(formatStartTime(p.matchup.startTimeUTC))}` : ''}</div>
         </div>

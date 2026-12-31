@@ -1,14 +1,12 @@
 import { runWalkForwardBacktest } from '../src/engine/backtest.js';
-import { fetchPlayerGameLog, fetchTeamRoster, mapWithConcurrency } from '../src/providers/nhl.js';
+import {
+  fetchPlayerGameLog,
+  fetchTeamRoster,
+  fetchTeamGaaMap,
+  mapWithConcurrency,
+} from '../src/providers/nhl.js';
 
-/**
- * Walk-forward backtest CLI against live NHL game logs (or synthetic verification mode).
- * Usage:
- *   node scripts/run-backtest.mjs           # synthetic deterministic validation
- *   node scripts/run-backtest.mjs --live    # fetch real NHL regular-season logs
- */
 function buildSyntheticPlayerLogs() {
-  // Deterministic PRNG (Mulberry32) so tests & demos are 100% reproducible
   let seed = 20261231;
   const rand = () => {
     seed |= 0;
@@ -35,7 +33,7 @@ function buildSyntheticPlayerLogs() {
     let prevScored = false;
     let drought = 0;
 
-    for (let g = 0; g < 60; g++) {
+    for (let g = 0; g < 180; g++) {
       const gameDate = new Date(startTs + g * 2 * 86400000).toISOString().slice(0, 10);
       const homeAway = g % 2 === 0 ? 'HOME' : 'AWAY';
       let p = prof.base;
@@ -74,34 +72,64 @@ function buildSyntheticPlayerLogs() {
 
 async function main() {
   const isLive = process.argv.includes('--live');
-  let playerLogsById;
 
-  if (isLive) {
-    console.log('Fetching live NHL regular-season game logs for walk-forward backtest...');
-    const sampleTeams = ['EDM', 'TOR', 'COL', 'FLA', 'DAL', 'NYR'];
-    const rosters = await mapWithConcurrency(sampleTeams, 3, (t) => fetchTeamRoster(t));
-    const forwards = rosters
-      .flat()
-      .filter((p) => p.position === 'F')
-      .slice(0, 36);
-    playerLogsById = {};
-    await mapWithConcurrency(forwards, 6, async (p) => {
-      const { gameLog } = await fetchPlayerGameLog(p.playerId);
-      if (gameLog.length >= 15) {
-        playerLogsById[String(p.playerId)] = gameLog;
-      }
+  if (!isLive) {
+    const report = runWalkForwardBacktest({
+      playerLogsById: buildSyntheticPlayerLogs(),
+      minPriorGames: 12,
+      minCandidatesPerSlate: 4,
     });
-  } else {
-    playerLogsById = buildSyntheticPlayerLogs();
+    console.log(JSON.stringify({ mode: 'synthetic', ...report }, null, 2));
+    return;
   }
 
-  const report = runWalkForwardBacktest({
-    playerLogsById,
-    minPriorGames: 12,
-    minCandidatesPerSlate: 4,
+  console.log('Fetching live NHL regular-season game logs across 12 teams for tiered Tims backtest...');
+  const sampleTeams = ['EDM', 'TOR', 'COL', 'FLA', 'DAL', 'NYR', 'TBL', 'WPG', 'CAR', 'VAN', 'BOS', 'NJD'];
+  const [rosters, gaaData] = await Promise.all([
+    mapWithConcurrency(sampleTeams, 4, (t) => fetchTeamRoster(t)),
+    fetchTeamGaaMap(),
+  ]);
+
+  const forwards = rosters
+    .flat()
+    .filter((p) => p.position === 'F')
+    .slice(0, 96);
+
+  const playerEntries = [];
+  await mapWithConcurrency(forwards, 8, async (p) => {
+    try {
+      const { gameLog } = await fetchPlayerGameLog(p.playerId);
+      if (gameLog.length >= 16) {
+        const totalGoals = gameLog.reduce((s, g) => s + g.goals, 0);
+        const gpg = totalGoals / gameLog.length;
+        playerEntries.push({ id: String(p.playerId), gpg, gameLog });
+      }
+    } catch {
+      // skip
+    }
   });
 
-  console.log(JSON.stringify({ mode: isLive ? 'live-nhl' : 'synthetic', ...report }, null, 2));
+  // Split players into 3 Tim Hortons-like scoring tiers (Tier 1 stars, Tier 2 secondary, Tier 3 depth)
+  playerEntries.sort((a, b) => b.gpg - a.gpg);
+  const third = Math.floor(playerEntries.length / 3);
+  const tiers = {
+    tier1_stars: Object.fromEntries(playerEntries.slice(0, third).map((e) => [e.id, e.gameLog])),
+    tier2_secondary: Object.fromEntries(playerEntries.slice(third, third * 2).map((e) => [e.id, e.gameLog])),
+    tier3_depth: Object.fromEntries(playerEntries.slice(third * 2).map((e) => [e.id, e.gameLog])),
+  };
+
+  const results = {};
+  for (const [tierName, pool] of Object.entries(tiers)) {
+    results[tierName] = runWalkForwardBacktest({
+      playerLogsById: pool,
+      opponentGaaMap: gaaData.teamGaa,
+      leagueAvgGaa: gaaData.leagueAvgGaa,
+      minPriorGames: 12,
+      minCandidatesPerSlate: 6,
+    });
+  }
+
+  console.log(JSON.stringify({ mode: 'live-nhl-tiered', playersAnalyzed: playerEntries.length, results }, null, 2));
 }
 
 main().catch((err) => {

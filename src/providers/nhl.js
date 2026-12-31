@@ -155,28 +155,52 @@ export function normalizeGameLogEntry(raw, fallbackSeason = null) {
 }
 
 /**
- * Fetch a player's current-season game log sorted chronologically (oldest -> newest).
- * If current season has fewer than 12 games, optionally appends previous regular season
- * games with `isPriorSeason: true` for empirical pattern stability.
+ * Derive NHL 8-digit regular-season ID (e.g. "20262027") from a YYYY-MM-DD date
+ * so game-log requests hit /game-log/{season}/2 directly with ZERO 307 redirects.
  */
-export async function fetchPlayerGameLog(playerId, fetcher = fetch) {
+export function getNhlSeasonIdForDate(dateStr = getHockeyDayET()) {
+  const [yStr, mStr] = String(dateStr).split('-');
+  const year = Number.parseInt(yStr, 10);
+  const month = Number.parseInt(mStr, 10);
+  if (!Number.isFinite(year) || !Number.isFinite(month)) return null;
+  // NHL seasons start in September/October (month >= 9) and end by June
+  const startYear = month >= 9 ? year : year - 1;
+  return `${startYear}${startYear + 1}`;
+}
+
+/**
+ * Fetch a player's current-season game log sorted chronologically (oldest -> newest).
+ * Uses direct /game-log/{seasonId}/2 URL when seasonId is provided to avoid NHL 307 redirects
+ * (which count as extra subrequests in Cloudflare Workers).
+ */
+export async function fetchPlayerGameLog(
+  playerId,
+  fetcher = fetch,
+  { seasonId = null, includePriorSeason = true } = {}
+) {
   if (!playerId) return { gameLog: [], seasonId: null };
 
-  const current = await fetchJson(
-    `${NHL_WEB_BASE}/player/${playerId}/game-log/now`,
-    fetcher
-  );
-  const seasonId = current?.seasonId || null;
+  const directUrl = seasonId
+    ? `${NHL_WEB_BASE}/player/${playerId}/game-log/${seasonId}/2`
+    : `${NHL_WEB_BASE}/player/${playerId}/game-log/now`;
+
+  const current = await fetchJson(directUrl, fetcher);
+  const resolvedSeasonId = current?.seasonId || seasonId || null;
   const rawCurrent = Array.isArray(current?.gameLog) ? current.gameLog : [];
 
   let combined = rawCurrent.map((g) => ({
-    ...normalizeGameLogEntry(g, seasonId),
+    ...normalizeGameLogEntry(g, resolvedSeasonId),
     isPriorSeason: false,
   }));
 
-  // Early-season stability: blend prior regular season if < 12 current games played
-  if (combined.length < 12 && seasonId && String(seasonId).length === 8) {
-    const startYr = Number.parseInt(String(seasonId).slice(0, 4), 10);
+  // Early-season stability: blend prior regular season only when allowed and < 8 games played
+  if (
+    includePriorSeason &&
+    combined.length < 8 &&
+    resolvedSeasonId &&
+    String(resolvedSeasonId).length === 8
+  ) {
+    const startYr = Number.parseInt(String(resolvedSeasonId).slice(0, 4), 10);
     if (Number.isFinite(startYr) && startYr > 2015) {
       const prevSeason = `${startYr - 1}${startYr}`;
       try {
@@ -201,7 +225,7 @@ export async function fetchPlayerGameLog(playerId, fetcher = fetch) {
   combined.sort((a, b) => a.gameDate.localeCompare(b.gameDate));
 
   return {
-    seasonId,
+    seasonId: resolvedSeasonId,
     gameLog: combined,
     currentSeasonGames: rawCurrent.length,
   };
@@ -236,6 +260,42 @@ export async function fetchTeamRoster(teamAbbrev, fetcher = fetch) {
       positionCode: posCode || 'F',
       sweaterNumber: p?.sweaterNumber ?? null,
       headshot: p?.headshot || null,
+    });
+  }
+  return skaters;
+}
+
+/**
+ * Fetch current-season skater stats for a team so fallback slates rank real NHL
+ * scorers into realistic Tim Hortons tiers (instead of alphabetical roster order).
+ */
+export async function fetchTeamClubStats(teamAbbrev, fetcher = fetch) {
+  const abbrev = normalizeTeamAbbrev(teamAbbrev);
+  if (!abbrev) return [];
+  const data = await fetchJson(`${NHL_WEB_BASE}/club-stats/${abbrev}/now`, fetcher);
+  const rawSkaters = Array.isArray(data?.skaters) ? data.skaters : [];
+  const skaters = [];
+
+  for (const p of rawSkaters) {
+    const first = p?.firstName?.default || p?.firstName || '';
+    const last = p?.lastName?.default || p?.lastName || '';
+    const fullName = `${first} ${last}`.trim();
+    const gp = Number(p?.gamesPlayed) || 0;
+    const goals = Number(p?.goals) || 0;
+    if (!p?.playerId || !fullName || gp < 5) continue;
+
+    const posCode = String(p?.positionCode || '').toUpperCase();
+    skaters.push({
+      playerId: Number(p.playerId),
+      name: fullName,
+      team: abbrev,
+      position: posCode === 'D' ? 'D' : 'F',
+      positionCode: posCode || 'F',
+      headshot: p?.headshot || null,
+      seasonGp: gp,
+      seasonGoals: goals,
+      seasonGpg: goals / gp,
+      seasonShots: Number(p?.shots) || 0,
     });
   }
   return skaters;

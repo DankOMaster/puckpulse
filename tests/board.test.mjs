@@ -83,7 +83,7 @@ function createMockFetcher() {
       );
     }
 
-    if (u.includes('/player/8478402/game-log/now')) {
+    if (u.includes('/player/8478402/game-log/')) {
       return new Response(
         JSON.stringify({
           seasonId: 20262027,

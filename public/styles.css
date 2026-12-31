@@ -282,6 +282,7 @@ body {
   border: 1px solid rgba(255, 255, 255, 0.16);
   padding: 0 14px;
   font-size: 0.84rem;
+  white-space: nowrap;
 }
 
 .btn-header:hover {
@@ -1432,11 +1433,24 @@ body {
   }
 
   .search-field {
-    flex: 1;
+    flex: 1 1 100%;
   }
 
   .search-field input {
     width: 100%;
+  }
+
+  .select-field {
+    flex: 1;
+  }
+
+  .btn-header {
+    padding: 0 10px;
+    font-size: 0.8rem;
+  }
+
+  .btn-header svg {
+    display: none;
   }
 
   .mobile-ticket-bar {

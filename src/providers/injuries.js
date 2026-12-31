@@ -137,7 +137,6 @@ export async function fetchNhlInjuries(fetcher = fetch, timeoutMs = 6000) {
     const res = await fetcher(ESPN_INJURIES_URL, {
       headers: {
         Accept: 'application/json',
-        'User-Agent': 'PuckPulse/1.0 (+https://puckpulse.app)',
       },
       signal: controller.signal,
     });
@@ -199,7 +198,15 @@ export function resolvePlayerInjury({
   if (currentSeasonLogs.length > 0 && todayDate) {
     const lastGame = currentSeasonLogs[currentSeasonLogs.length - 1];
     const daysIdle = daysBetweenDates(lastGame.gameDate, todayDate);
-    if (daysIdle !== null && daysIdle >= 10) {
+    if (daysIdle !== null && daysIdle >= 18) {
+      return {
+        severity: 'OUT',
+        status: 'Long-Term Inactive',
+        detail: `No NHL game appearance in ${daysIdle} days (last played ${lastGame.gameDate})`,
+        source: 'Game Log Guard',
+      };
+    }
+    if (daysIdle !== null && daysIdle >= 9) {
       return {
         severity: 'DTD',
         status: 'Inactive',

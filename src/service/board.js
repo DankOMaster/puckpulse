@@ -4,6 +4,7 @@ import {
   fetchNhlSchedule,
   fetchTeamGaaMap,
   fetchPlayerGameLog,
+  getNhlSeasonIdForDate,
   mapWithConcurrency,
 } from '../providers/nhl.js';
 import { fetchNhlInjuries, resolvePlayerInjury } from '../providers/injuries.js';
@@ -69,14 +70,18 @@ export async function buildDailyBoard({
     ...new Set(allEntries.map((p) => p.playerId).filter((id) => Number.isFinite(id) && id > 0)),
   ];
 
-  // Step 3: Fetch official NHL game logs concurrently (polite cap = 8)
+  // Step 3: Fetch official NHL game logs concurrently using direct season URL (zero 307 redirects)
+  const seasonId = getNhlSeasonIdForDate(schedule.date);
   const gameLogMap = new Map();
   await mapWithConcurrency(uniqueIds, 8, async (playerId) => {
     try {
-      const logResult = await fetchPlayerGameLog(playerId, fetcher);
+      const logResult = await fetchPlayerGameLog(playerId, fetcher, {
+        seasonId,
+        includePriorSeason: false,
+      });
       gameLogMap.set(playerId, logResult);
     } catch {
-      gameLogMap.set(playerId, { gameLog: [], seasonId: null, currentSeasonGames: 0 });
+      gameLogMap.set(playerId, { gameLog: [], seasonId, currentSeasonGames: 0 });
     }
   });
 
