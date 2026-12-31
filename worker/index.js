@@ -5,8 +5,11 @@ import { analyzePlayerPatterns } from '../src/engine/patterns.js';
 import { buildOfflinePreviewBoard } from '../src/service/offline-preview.js';
 
 const MAX_POST_BYTES = 32 * 1024;
+const MAX_SCREENSHOT_BYTES = 4 * 1024 * 1024;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const PLAYER_ID_RE = /^\d{5,9}$/;
+const ALLOWED_IMAGE_RE = /^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/;
+const PUBLISHED_LIST_TTL = 24 * 60 * 60; // 24 hours
 
 export function getSecurityHeaders(contentType = 'application/json; charset=utf-8') {
   return {
@@ -45,11 +48,30 @@ function withSecurityHeaders(response) {
   });
 }
 
+/**
+ * Constant-time SHA-256 secret comparison using Web Crypto (prevents timing leaks).
+ */
+export async function verifyAdminSecret(provided, expected) {
+  if (!expected || typeof expected !== 'string' || !expected.trim()) return false;
+  if (!provided || typeof provided !== 'string') return false;
+  const enc = new TextEncoder();
+  const [hashA, hashB] = await Promise.all([
+    crypto.subtle.digest('SHA-256', enc.encode(provided)),
+    crypto.subtle.digest('SHA-256', enc.encode(expected)),
+  ]);
+  const a = new Uint8Array(hashA);
+  const b = new Uint8Array(hashB);
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a[i] ^ b[i];
+  }
+  return diff === 0;
+}
+
 function createRateLimiter({ maxRequests, windowMs }) {
   const buckets = new Map();
   return function check(ip) {
     const now = Date.now();
-    // Bounded eviction to avoid unbounded memory growth
     if (buckets.size > 2000) {
       for (const [k, entry] of buckets) {
         if (now - entry.windowStart > windowMs) buckets.delete(k);
@@ -72,13 +94,19 @@ function createRateLimiter({ maxRequests, windowMs }) {
 async function readBoundedJson(request, maxBytes = MAX_POST_BYTES) {
   const contentLength = Number(request.headers.get('Content-Length') || 0);
   if (contentLength > maxBytes) {
-    throw Object.assign(new Error('Request payload exceeds 32 KB limit.'), { status: 413 });
+    throw Object.assign(
+      new Error(`Request payload exceeds ${Math.round(maxBytes / 1024)} KB limit.`),
+      { status: 413 }
+    );
   }
   const reader = request.body?.getReader?.();
   if (!reader) {
     const text = await request.text();
     if (new TextEncoder().encode(text).length > maxBytes) {
-      throw Object.assign(new Error('Request payload exceeds 32 KB limit.'), { status: 413 });
+      throw Object.assign(
+        new Error(`Request payload exceeds ${Math.round(maxBytes / 1024)} KB limit.`),
+        { status: 413 }
+      );
     }
     return JSON.parse(text || '{}');
   }
@@ -91,7 +119,10 @@ async function readBoundedJson(request, maxBytes = MAX_POST_BYTES) {
     total += value.byteLength;
     if (total > maxBytes) {
       await reader.cancel();
-      throw Object.assign(new Error('Request payload exceeds 32 KB limit.'), { status: 413 });
+      throw Object.assign(
+        new Error(`Request payload exceeds ${Math.round(maxBytes / 1024)} KB limit.`),
+        { status: 413 }
+      );
     }
     chunks.push(value);
   }
@@ -141,6 +172,103 @@ function validateManualPayload(body) {
   return { ok: true };
 }
 
+function boardCacheKeyUrl(date, mode) {
+  return `https://puckpulse.cache/v4/api/board?date=${date}&mode=${mode}`;
+}
+
+function publishedListsKvKey(date) {
+  return `published-lists:${date}`;
+}
+
+function publishedBoardKvKey(date) {
+  return `board:${date}:published`;
+}
+
+/**
+ * Build a board honoring KV-published Tims lists first, then falling back to auto mode.
+ */
+async function buildBoardWithKvPriority({ date, listMode, env, fetcher }) {
+  let publishedInput = null;
+  if (env?.PUCKPULSE_KV) {
+    const raw = await env.PUCKPULSE_KV.get(publishedListsKvKey(date));
+    if (raw) {
+      try {
+        publishedInput = JSON.parse(raw);
+      } catch {
+        publishedInput = null;
+      }
+    }
+  }
+
+  if (publishedInput) {
+    const board = await buildDailyBoard({
+      date,
+      listMode: 'manual',
+      manualInput: {
+        list1: publishedInput.list1,
+        list2: publishedInput.list2,
+        list3: publishedInput.list3,
+      },
+      fetcher,
+    });
+    return {
+      ...board,
+      source: 'tims-published',
+      sourceLabel: 'Today’s Tim Hortons Lists',
+      publishedAt: publishedInput.publishedAt || board.generatedAt,
+    };
+  }
+
+  return buildDailyBoard({ date, listMode, fetcher });
+}
+
+/**
+ * Extract NHL player names from a Tim Hortons app screenshot using Workers AI Vision.
+ */
+async function extractPlayersFromScreenshot(aiBinding, imageDataUrl) {
+  if (!aiBinding || typeof aiBinding.run !== 'function') {
+    throw Object.assign(
+      new Error('Workers AI binding is not available in this environment. Paste names manually instead.'),
+      { status: 501 }
+    );
+  }
+
+  const aiResult = await aiBinding.run('@cf/meta/llama-3.2-11b-vision-instruct', {
+    messages: [
+      {
+        role: 'system',
+        content:
+          'You extract NHL player names from screenshots of the Tim Hortons Hockey Challenge mobile app. Output ONLY one full player name per line (e.g. "Connor McDavid"). Do not include team names, stats, buttons, numbers, bullet points, or commentary.',
+      },
+      {
+        role: 'user',
+        content:
+          'List every NHL player name visible in this Tim Hortons Hockey Challenge screenshot, one name per line, in order from top to bottom.',
+      },
+    ],
+    image: imageDataUrl,
+    max_tokens: 512,
+  });
+
+  const rawText =
+    typeof aiResult === 'string'
+      ? aiResult
+      : aiResult?.response || aiResult?.choices?.[0]?.message?.content || '';
+
+  const lines = String(rawText)
+    .split(/\r?\n/)
+    .map((l) =>
+      l
+        .replace(/^[-*•\d.)\s]+/, '')
+        .replace(/\s*\([^)]*\)\s*$/, '')
+        .trim()
+    )
+    .filter((l) => l.length >= 3 && l.length <= 50 && /[a-zA-Z]/.test(l))
+    .slice(0, 25);
+
+  return [...new Set(lines)];
+}
+
 /**
  * Factory creating a testable, isolated Cloudflare Worker handler.
  */
@@ -149,41 +277,306 @@ export function createWorkerHandler({
   getCache = () => (typeof caches !== 'undefined' ? caches.default : null),
   getRateLimit = { maxRequests: 60, windowMs: 60_000 },
   postRateLimit = { maxRequests: 12, windowMs: 60_000 },
+  adminRateLimit = { maxRequests: 10, windowMs: 60_000 },
 } = {}) {
   const checkGetLimit = createRateLimiter(getRateLimit);
   const checkPostLimit = createRateLimiter(postRateLimit);
+  const checkAdminLimit = createRateLimiter(adminRateLimit);
+
+  async function requireAdmin(request, env) {
+    if (!env?.ADMIN_PASSWORD) {
+      return jsonResponse(
+        {
+          error:
+            'Admin publishing is not configured yet. Set ADMIN_PASSWORD via `npx wrangler secret put ADMIN_PASSWORD`.',
+        },
+        503,
+        { 'Cache-Control': 'no-store' }
+      );
+    }
+    const provided = request.headers.get('X-Admin-Password') || '';
+    const ok = await verifyAdminSecret(provided, env.ADMIN_PASSWORD);
+    if (!ok) {
+      return jsonResponse({ error: 'Invalid admin password.' }, 401, {
+        'Cache-Control': 'no-store',
+      });
+    }
+    return null;
+  }
 
   async function handleRequest(request, env = {}, ctx = null) {
     const url = new URL(request.url);
     const path = url.pathname;
     const method = request.method.toUpperCase();
 
-    // Handle API routes
     if (path.startsWith('/api/')) {
       const clientIp =
         request.headers.get('CF-Connecting-IP') ||
         request.headers.get('X-Forwarded-For')?.split(',')[0]?.trim() ||
         'local';
 
-      const limiter = method === 'POST' ? checkPostLimit : checkGetLimit;
+      const limiter = path.startsWith('/api/admin/')
+        ? checkAdminLimit
+        : method === 'POST'
+          ? checkPostLimit
+          : checkGetLimit;
       const rate = limiter(clientIp);
       if (!rate.allowed) {
         return jsonResponse(
           { error: 'Too many requests. Please wait a moment and try again.' },
           429,
-          { 'Retry-After': String(rate.retryAfter) }
+          { 'Retry-After': String(rate.retryAfter), 'Cache-Control': 'no-store' }
         );
       }
 
+      // ---- Public Health ----
       if (path === '/api/health' && method === 'GET') {
         return jsonResponse({
           status: 'ok',
           service: 'puckpulse',
           hockeyDayET: getHockeyDayET(),
+          kvBound: Boolean(env?.PUCKPULSE_KV),
+          aiBound: Boolean(env?.AI),
           timestamp: new Date().toISOString(),
         });
       }
 
+      // ---- Admin Status (Load currently published lists for today) ----
+      if (path === '/api/admin/status' && method === 'GET') {
+        const authErr = await requireAdmin(request, env);
+        if (authErr) return authErr;
+
+        const date = url.searchParams.get('date') || getHockeyDayET();
+        if (!DATE_RE.test(date)) {
+          return jsonResponse({ error: 'Invalid date.' }, 400);
+        }
+
+        let published = null;
+        if (env?.PUCKPULSE_KV) {
+          const raw = await env.PUCKPULSE_KV.get(publishedListsKvKey(date));
+          if (raw) {
+            try {
+              published = JSON.parse(raw);
+            } catch {
+              published = null;
+            }
+          }
+        }
+
+        return jsonResponse(
+          {
+            date,
+            kvBound: Boolean(env?.PUCKPULSE_KV),
+            aiBound: Boolean(env?.AI),
+            published,
+          },
+          200,
+          { 'Cache-Control': 'no-store' }
+        );
+      }
+
+      // ---- Admin Screenshot -> Player Names (Workers AI Vision) ----
+      if (path === '/api/admin/parse-screenshot' && method === 'POST') {
+        const authErr = await requireAdmin(request, env);
+        if (authErr) return authErr;
+
+        try {
+          const body = await readBoundedJson(request, MAX_SCREENSHOT_BYTES);
+          const image = body?.image;
+          if (typeof image !== 'string' || !ALLOWED_IMAGE_RE.test(image)) {
+            return jsonResponse(
+              { error: 'Invalid image. Upload a PNG, JPEG, or WebP screenshot under 4 MB.' },
+              400,
+              { 'Cache-Control': 'no-store' }
+            );
+          }
+
+          const players = await extractPlayersFromScreenshot(env?.AI, image);
+          return jsonResponse({ players }, 200, { 'Cache-Control': 'no-store' });
+        } catch (err) {
+          const status = err?.status || 502;
+          return jsonResponse(
+            {
+              error:
+                status < 500 || status === 501
+                  ? err.message
+                  : 'Could not read players from screenshot. Please paste names manually.',
+            },
+            status,
+            { 'Cache-Control': 'no-store' }
+          );
+        }
+      }
+
+      // ---- Admin Publish Official Daily 3 Lists to KV for ALL Visitors ----
+      if (path === '/api/admin/publish' && method === 'POST') {
+        const authErr = await requireAdmin(request, env);
+        if (authErr) return authErr;
+
+        if (!env?.PUCKPULSE_KV) {
+          return jsonResponse(
+            { error: 'PUCKPULSE_KV namespace is not bound to this Worker.' },
+            500,
+            { 'Cache-Control': 'no-store' }
+          );
+        }
+
+        try {
+          const body = await readBoundedJson(request, MAX_POST_BYTES);
+          const validation = validateManualPayload(body);
+          if (!validation.ok) {
+            return jsonResponse({ error: validation.error }, 400, { 'Cache-Control': 'no-store' });
+          }
+
+          const date = body.date || getHockeyDayET();
+          const listMode = String(env?.LIST_PROVIDER || 'auto');
+          const ttl = Number(env?.BOARD_CACHE_TTL_SECONDS) || 600;
+          const publishedAt = new Date().toISOString();
+
+          const storedLists = {
+            date,
+            publishedAt,
+            list1: body.list1 || '',
+            list2: body.list2 || '',
+            list3: body.list3 || '',
+          };
+
+          // Build the full ranked V2 board immediately using live NHL logs & ESPN injuries
+          const built = await buildDailyBoard({
+            date,
+            listMode: 'manual',
+            manualInput: {
+              list1: storedLists.list1,
+              list2: storedLists.list2,
+              list3: storedLists.list3,
+            },
+            fetcher,
+          });
+
+          const publishedBoard = {
+            ...built,
+            source: 'tims-published',
+            sourceLabel: 'Today’s Tim Hortons Lists',
+            publishedAt,
+          };
+
+          const boardJson = JSON.stringify(publishedBoard);
+
+          // Persist BOTH raw published lists (24h, so Cron keeps refreshing injuries)
+          // and precomputed board JSON (10m) in Cloudflare KV
+          await Promise.all([
+            env.PUCKPULSE_KV.put(publishedListsKvKey(date), JSON.stringify(storedLists), {
+              expirationTtl: PUBLISHED_LIST_TTL,
+            }),
+            env.PUCKPULSE_KV.put(publishedBoardKvKey(date), boardJson, {
+              expirationTtl: ttl,
+            }),
+          ]);
+
+          // Immediately refresh edge cache so all visitors see the new picks within 1 second
+          const cache = getCache();
+          if (cache) {
+            const cacheKey = new Request(boardCacheKeyUrl(date, listMode));
+            const cacheRes = new Response(boardJson, {
+              status: 200,
+              headers: {
+                ...getSecurityHeaders(),
+                'Cache-Control': `public, max-age=${Math.min(180, ttl)}, stale-while-revalidate=${ttl}`,
+              },
+            });
+            const putTask = cache.put(cacheKey, cacheRes);
+            if (ctx?.waitUntil) ctx.waitUntil(putTask);
+            else await putTask;
+          }
+
+          const unmatched = [];
+          for (const n of [1, 2, 3]) {
+            for (const p of publishedBoard.lists[n]) {
+              if (!p.playerId) unmatched.push({ list: n, name: p.name });
+            }
+          }
+
+          console.log(
+            JSON.stringify({
+              level: 'info',
+              event: 'admin_lists_published',
+              date,
+              counts: [
+                publishedBoard.lists[1].length,
+                publishedBoard.lists[2].length,
+                publishedBoard.lists[3].length,
+              ],
+              unmatchedCount: unmatched.length,
+              buildMs: publishedBoard.buildMs,
+            })
+          );
+
+          return jsonResponse(
+            {
+              ok: true,
+              date,
+              publishedAt,
+              counts: {
+                1: publishedBoard.lists[1].length,
+                2: publishedBoard.lists[2].length,
+                3: publishedBoard.lists[3].length,
+              },
+              unmatched,
+              recommended: {
+                1: publishedBoard.recommendedTicket[1]?.name || null,
+                2: publishedBoard.recommendedTicket[2]?.name || null,
+                3: publishedBoard.recommendedTicket[3]?.name || null,
+              },
+            },
+            200,
+            { 'Cache-Control': 'no-store' }
+          );
+        } catch (err) {
+          const status = err?.status || 502;
+          return jsonResponse(
+            {
+              error:
+                status < 500
+                  ? err.message
+                  : 'Failed to publish lists right now. Please verify names and try again.',
+            },
+            status,
+            { 'Cache-Control': 'no-store' }
+          );
+        }
+      }
+
+      // ---- Admin Clear Published Lists ----
+      if (path === '/api/admin/publish' && method === 'DELETE') {
+        const authErr = await requireAdmin(request, env);
+        if (authErr) return authErr;
+
+        const date = url.searchParams.get('date') || getHockeyDayET();
+        if (!DATE_RE.test(date)) {
+          return jsonResponse({ error: 'Invalid date.' }, 400);
+        }
+
+        if (env?.PUCKPULSE_KV) {
+          await Promise.all([
+            env.PUCKPULSE_KV.delete(publishedListsKvKey(date)),
+            env.PUCKPULSE_KV.delete(publishedBoardKvKey(date)),
+          ]);
+        }
+
+        const cache = getCache();
+        if (cache) {
+          const listMode = String(env?.LIST_PROVIDER || 'auto');
+          const delTask = cache.delete(new Request(boardCacheKeyUrl(date, listMode)));
+          if (ctx?.waitUntil) ctx.waitUntil(delTask);
+          else await delTask;
+        }
+
+        return jsonResponse({ ok: true, date, cleared: true }, 200, {
+          'Cache-Control': 'no-store',
+        });
+      }
+
+      // ---- Public Board Endpoint (Published KV Lists -> Edge Cache -> Live Fallback) ----
       if (path === '/api/board' && method === 'GET') {
         const rawDate = url.searchParams.get('date');
         if (rawDate && !DATE_RE.test(rawDate)) {
@@ -193,7 +586,6 @@ export function createWorkerHandler({
         const ttl = Number(env?.BOARD_CACHE_TTL_SECONDS) || 600;
         const listMode = String(env?.LIST_PROVIDER || 'auto');
 
-        // Optional local offline preview mode (only when explicitly enabled via env)
         if (env?.PUCKPULSE_OFFLINE_DEMO === '1' || url.searchParams.get('preview') === 'sample') {
           const sample = buildOfflinePreviewBoard(date);
           return jsonResponse(sample, 200, {
@@ -202,9 +594,9 @@ export function createWorkerHandler({
           });
         }
 
-        // Check Cloudflare edge Cache API first
+        // 1. Check Cloudflare Edge Cache API
         const cache = getCache();
-        const cacheKey = new Request(`https://puckpulse.cache/v3/api/board?date=${date}&mode=${listMode}`);
+        const cacheKey = new Request(boardCacheKeyUrl(date, listMode));
         if (cache) {
           const cached = await cache.match(cacheKey);
           if (cached) {
@@ -214,31 +606,36 @@ export function createWorkerHandler({
           }
         }
 
-        // Optional KV read if bound
-        const kvKey = `board:${date}:${listMode}`;
+        // 2. Check KV precomputed published board first, then general KV board cache
         if (env?.PUCKPULSE_KV) {
-          const kvVal = await env.PUCKPULSE_KV.get(kvKey);
-          if (kvVal) {
-            return new Response(kvVal, {
+          const pubBoard = await env.PUCKPULSE_KV.get(publishedBoardKvKey(date));
+          if (pubBoard) {
+            const resp = new Response(pubBoard, {
               status: 200,
               headers: {
                 ...getSecurityHeaders(),
-                'Cache-Control': `public, max-age=${Math.min(300, ttl)}, stale-while-revalidate=${ttl}`,
-                'X-PuckPulse-Cache': 'KV-HIT',
+                'Cache-Control': `public, max-age=${Math.min(180, ttl)}, stale-while-revalidate=${ttl}`,
+                'X-PuckPulse-Cache': 'KV-PUBLISHED',
               },
             });
+            if (cache) {
+              const p = cache.put(cacheKey, resp.clone());
+              if (ctx?.waitUntil) ctx.waitUntil(p);
+              else await p;
+            }
+            return resp;
           }
         }
 
         try {
-          const board = await buildDailyBoard({ date, listMode, fetcher });
+          const board = await buildBoardWithKvPriority({ date, listMode, env, fetcher });
           const bodyStr = JSON.stringify(board);
           const response = new Response(bodyStr, {
             status: 200,
             headers: {
               ...getSecurityHeaders(),
-              'Cache-Control': `public, max-age=${Math.min(300, ttl)}, stale-while-revalidate=${ttl}`,
-              'X-PuckPulse-Cache': 'MISS',
+              'Cache-Control': `public, max-age=${Math.min(180, ttl)}, stale-while-revalidate=${ttl}`,
+              'X-PuckPulse-Cache': board.source === 'tims-published' ? 'KV-REBUILT' : 'MISS',
             },
           });
 
@@ -247,8 +644,10 @@ export function createWorkerHandler({
             if (ctx?.waitUntil) ctx.waitUntil(putPromise);
             else await putPromise;
           }
-          if (env?.PUCKPULSE_KV) {
-            const kvPromise = env.PUCKPULSE_KV.put(kvKey, bodyStr, { expirationTtl: ttl });
+          if (env?.PUCKPULSE_KV && board.source === 'tims-published') {
+            const kvPromise = env.PUCKPULSE_KV.put(publishedBoardKvKey(date), bodyStr, {
+              expirationTtl: ttl,
+            });
             if (ctx?.waitUntil) ctx.waitUntil(kvPromise);
             else await kvPromise;
           }
@@ -277,7 +676,7 @@ export function createWorkerHandler({
           return jsonResponse(
             {
               error:
-                'Unable to reach live NHL or pick-list feeds right now. Try refreshing or paste Tim’s lists manually.',
+                'Unable to reach live NHL feeds right now. Try refreshing in a moment.',
               date,
             },
             502,
@@ -286,6 +685,7 @@ export function createWorkerHandler({
         }
       }
 
+      // ---- Public Ad-Hoc Custom Board (Personal, non-persisted) ----
       if (path === '/api/custom-board' && method === 'POST') {
         try {
           const body = await readBoundedJson(request, MAX_POST_BYTES);
@@ -343,8 +743,16 @@ export function createWorkerHandler({
       return jsonResponse({ error: 'API route not found.' }, 404);
     }
 
-    // Serve static assets through Cloudflare Workers Static Assets binding
+    // Serve /admin cleanly from /admin.html
     if (env?.ASSETS && typeof env.ASSETS.fetch === 'function') {
+      if (path === '/admin' || path === '/admin/') {
+        const adminReq = new Request(new URL('/admin.html', url.origin), request);
+        const adminRes = await env.ASSETS.fetch(adminReq);
+        const secured = withSecurityHeaders(adminRes);
+        secured.headers.set('X-Robots-Tag', 'noindex, nofollow');
+        return secured;
+      }
+
       const assetRes = await env.ASSETS.fetch(request);
       return withSecurityHeaders(assetRes);
     }
@@ -356,29 +764,33 @@ export function createWorkerHandler({
     const date = getHockeyDayET();
     const listMode = String(env?.LIST_PROVIDER || 'auto');
     const ttl = Number(env?.BOARD_CACHE_TTL_SECONDS) || 600;
+
     const task = (async () => {
       try {
-        const board = await buildDailyBoard({ date, listMode, fetcher });
+        const board = await buildBoardWithKvPriority({ date, listMode, env, fetcher });
         const bodyStr = JSON.stringify(board);
+
         const cache = getCache();
         if (cache) {
-          const cacheKey = new Request(`https://puckpulse.cache/v3/api/board?date=${date}&mode=${listMode}`);
+          const cacheKey = new Request(boardCacheKeyUrl(date, listMode));
           await cache.put(
             cacheKey,
             new Response(bodyStr, {
               status: 200,
               headers: {
                 ...getSecurityHeaders(),
-                'Cache-Control': `public, max-age=${Math.min(300, ttl)}, stale-while-revalidate=${ttl}`,
+                'Cache-Control': `public, max-age=${Math.min(180, ttl)}, stale-while-revalidate=${ttl}`,
               },
             })
           );
         }
-        if (env?.PUCKPULSE_KV) {
-          await env.PUCKPULSE_KV.put(`board:${date}:${listMode}`, bodyStr, {
+
+        if (env?.PUCKPULSE_KV && board.source === 'tims-published') {
+          await env.PUCKPULSE_KV.put(publishedBoardKvKey(date), bodyStr, {
             expirationTtl: ttl,
           });
         }
+
         console.log(
           JSON.stringify({
             level: 'info',

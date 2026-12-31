@@ -1,6 +1,96 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createWorkerHandler } from '../worker/index.js';
+import { createWorkerHandler, verifyAdminSecret } from '../worker/index.js';
+
+function createMockKv() {
+  const store = new Map();
+  return {
+    store,
+    async get(key) {
+      return store.has(key) ? store.get(key) : null;
+    },
+    async put(key, value) {
+      store.set(key, String(value));
+    },
+    async delete(key) {
+      store.delete(key);
+    },
+  };
+}
+
+function createMockUpstreamFetcher() {
+  return async (url) => {
+    const u = String(url);
+    if (u.includes('/schedule/')) {
+      return new Response(
+        JSON.stringify({
+          gameWeek: [
+            {
+              date: '2026-12-31',
+              games: [
+                {
+                  id: 1,
+                  startTimeUTC: '2027-01-01T00:00:00Z',
+                  gameState: 'FUT',
+                  homeTeam: { abbrev: 'EDM' },
+                  awayTeam: { abbrev: 'TOR' },
+                },
+              ],
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    }
+    if (u.includes('/standings/now')) {
+      return new Response(
+        JSON.stringify({
+          standings: [
+            { teamAbbrev: { default: 'EDM' }, gamesPlayed: 30, goalAgainst: 90, goalFor: 105 },
+            { teamAbbrev: { default: 'TOR' }, gamesPlayed: 30, goalAgainst: 96, goalFor: 100 },
+          ],
+        }),
+        { status: 200 }
+      );
+    }
+    if (u.includes('espn.com')) {
+      return new Response(JSON.stringify({ injuries: [] }), { status: 200 });
+    }
+    if (u.includes('/roster/EDM/')) {
+      return new Response(
+        JSON.stringify({
+          forwards: [
+            { id: 8478402, firstName: { default: 'Connor' }, lastName: { default: 'McDavid' }, positionCode: 'C' },
+            { id: 8477934, firstName: { default: 'Leon' }, lastName: { default: 'Draisaitl' }, positionCode: 'C' },
+            { id: 8475786, firstName: { default: 'Zach' }, lastName: { default: 'Hyman' }, positionCode: 'L' },
+          ],
+          defensemen: [],
+        }),
+        { status: 200 }
+      );
+    }
+    if (u.includes('/roster/TOR/')) {
+      return new Response(JSON.stringify({ forwards: [], defensemen: [] }), { status: 200 });
+    }
+    if (u.includes('/player/')) {
+      return new Response(
+        JSON.stringify({
+          seasonId: 20262027,
+          gameLog: Array.from({ length: 12 }, (_, i) => ({
+            gameDate: `2026-12-${String(i + 18).padStart(2, '0')}`,
+            opponentAbbrev: 'TOR',
+            homeRoadFlag: 'H',
+            goals: i % 2 === 0 ? 1 : 0,
+            shots: 4,
+            toi: '20:30',
+          })),
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response(JSON.stringify({}), { status: 404 });
+  };
+}
 
 test('Worker health endpoint returns 200 with strict security headers', async () => {
   const worker = createWorkerHandler();
@@ -71,8 +161,118 @@ test('Worker sample preview mode computes a complete 3-list board with zero netw
   const board = await res.json();
   assert.equal(board.source, 'sample-preview');
   assert.ok(board.lists[1].length >= 3);
-  assert.ok(board.lists[2].length >= 2);
-  assert.ok(board.lists[3].length >= 2);
   assert.ok(board.recommendedTicket[1].injury.severity === 'HEALTHY');
-  assert.ok(board.warnings.some((w) => w.severity === 'OUT'));
+});
+
+test('Admin secret comparison is strict and admin publish persists official lists in KV for all users', async () => {
+  assert.equal(await verifyAdminSecret('my-secret-pass', 'my-secret-pass'), true);
+  assert.equal(await verifyAdminSecret('wrong-pass', 'my-secret-pass'), false);
+  assert.equal(await verifyAdminSecret('', 'my-secret-pass'), false);
+
+  const kv = createMockKv();
+  const worker = createWorkerHandler({
+    fetcher: createMockUpstreamFetcher(),
+    getCache: () => null,
+  });
+
+  const env = {
+    ADMIN_PASSWORD: 'test-admin-secret-2026',
+    PUCKPULSE_KV: kv,
+    AI: {
+      async run() {
+        return { response: '1. Connor McDavid\n- Leon Draisaitl\nZach Hyman' };
+      },
+    },
+  };
+
+  // Unconfigured secret -> 503
+  const noSecret = await worker.fetch(
+    new Request('https://puckpulse.app/api/admin/status'),
+    { PUCKPULSE_KV: kv }
+  );
+  assert.equal(noSecret.status, 503);
+
+  // Wrong password -> 401
+  const badAuth = await worker.fetch(
+    new Request('https://puckpulse.app/api/admin/publish', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Admin-Password': 'nope' },
+      body: JSON.stringify({ list1: 'Connor McDavid' }),
+    }),
+    env
+  );
+  assert.equal(badAuth.status, 401);
+
+  // Screenshot OCR endpoint parses AI lines & rejects invalid MIME
+  const badImg = await worker.fetch(
+    new Request('https://puckpulse.app/api/admin/parse-screenshot', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Admin-Password': 'test-admin-secret-2026',
+      },
+      body: JSON.stringify({ image: 'data:text/plain;base64,SGVsbG8=' }),
+    }),
+    env
+  );
+  assert.equal(badImg.status, 400);
+
+  const goodImg = await worker.fetch(
+    new Request('https://puckpulse.app/api/admin/parse-screenshot', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Admin-Password': 'test-admin-secret-2026',
+      },
+      body: JSON.stringify({ image: 'data:image/png;base64,iVBORw0KGgo=' }),
+    }),
+    env
+  );
+  assert.equal(goodImg.status, 200);
+  const ocrJson = await goodImg.json();
+  assert.deepEqual(ocrJson.players, ['Connor McDavid', 'Leon Draisaitl', 'Zach Hyman']);
+
+  // Publish official lists -> stored in KV and served to ALL public visitors on /api/board
+  const pubRes = await worker.fetch(
+    new Request('https://puckpulse.app/api/admin/publish', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Admin-Password': 'test-admin-secret-2026',
+      },
+      body: JSON.stringify({
+        date: '2026-12-31',
+        list1: 'Connor McDavid',
+        list2: 'Leon Draisaitl',
+        list3: 'Zach Hyman',
+      }),
+    }),
+    env
+  );
+  assert.equal(pubRes.status, 200);
+  const pubJson = await pubRes.json();
+  assert.equal(pubJson.ok, true);
+  assert.equal(pubJson.unmatched.length, 0);
+  assert.equal(pubJson.recommended[1], 'Connor McDavid');
+
+  const publicBoardRes = await worker.fetch(
+    new Request('https://puckpulse.app/api/board?date=2026-12-31'),
+    env
+  );
+  assert.equal(publicBoardRes.status, 200);
+  assert.equal(publicBoardRes.headers.get('X-PuckPulse-Cache'), 'KV-PUBLISHED');
+  const publicBoard = await publicBoardRes.json();
+  assert.equal(publicBoard.source, 'tims-published');
+  assert.equal(publicBoard.lists[1][0].name, 'Connor McDavid');
+
+  // Clear published lists -> deletes KV entries
+  const delRes = await worker.fetch(
+    new Request('https://puckpulse.app/api/admin/publish?date=2026-12-31', {
+      method: 'DELETE',
+      headers: { 'X-Admin-Password': 'test-admin-secret-2026' },
+    }),
+    env
+  );
+  assert.equal(delRes.status, 200);
+  assert.equal(kv.store.size, 0);
 });

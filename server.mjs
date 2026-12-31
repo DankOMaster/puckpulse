@@ -23,6 +23,18 @@ const MIME_TYPES = {
 };
 
 const worker = createWorkerHandler();
+const localKvStore = new Map();
+const localKv = {
+  async get(key) {
+    return localKvStore.has(key) ? localKvStore.get(key) : null;
+  },
+  async put(key, val) {
+    localKvStore.set(key, String(val));
+  },
+  async delete(key) {
+    localKvStore.delete(key);
+  },
+};
 
 async function serveStatic(pathname) {
   let rel = pathname === '/' ? '/index.html' : pathname;
@@ -74,6 +86,8 @@ const server = http.createServer(async (req, res) => {
       BOARD_CACHE_TTL_SECONDS: process.env.BOARD_CACHE_TTL_SECONDS || '300',
       LIST_PROVIDER: process.env.LIST_PROVIDER || 'auto',
       PUCKPULSE_OFFLINE_DEMO: process.env.PUCKPULSE_OFFLINE_DEMO || '0',
+      ADMIN_PASSWORD: process.env.ADMIN_PASSWORD || '',
+      PUCKPULSE_KV: localKv,
       ASSETS: {
         fetch: (r) => serveStatic(new URL(r.url).pathname),
       },

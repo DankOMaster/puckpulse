@@ -186,7 +186,7 @@ function renderAll() {
   const gameCount = Array.isArray(b.games) ? b.games.length : 0;
   els.slateDate.textContent = `${b.date} · ${gameCount} ${gameCount === 1 ? 'Game' : 'Games'}`;
 
-  if (b.source !== 'tims-live-feed' && !b.noGamesToday) {
+  if (b.source !== 'tims-live-feed' && b.source !== 'tims-published' && !b.noGamesToday) {
     els.sourceBanner.classList.remove('hidden');
     if (b.source === 'manual-override') {
       els.sourceBannerTitle.textContent = 'Custom Tims Lists:';
