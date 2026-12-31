@@ -204,7 +204,7 @@ export function createWorkerHandler({
 
         // Check Cloudflare edge Cache API first
         const cache = getCache();
-        const cacheKey = new Request(`https://puckpulse.cache/api/board?date=${date}&mode=${listMode}`);
+        const cacheKey = new Request(`https://puckpulse.cache/v2/api/board?date=${date}&mode=${listMode}`);
         if (cache) {
           const cached = await cache.match(cacheKey);
           if (cached) {
@@ -362,7 +362,7 @@ export function createWorkerHandler({
         const bodyStr = JSON.stringify(board);
         const cache = getCache();
         if (cache) {
-          const cacheKey = new Request(`https://puckpulse.cache/api/board?date=${date}&mode=${listMode}`);
+          const cacheKey = new Request(`https://puckpulse.cache/v2/api/board?date=${date}&mode=${listMode}`);
           await cache.put(
             cacheKey,
             new Response(bodyStr, {
