@@ -43,8 +43,14 @@ async function serveStatic(pathname) {
     return new Response('Forbidden', { status: 403 });
   }
   try {
-    const stat = await fs.stat(resolved);
-    const target = stat.isDirectory() ? path.join(resolved, 'index.html') : resolved;
+    let target = resolved;
+    try {
+      const stat = await fs.stat(resolved);
+      if (stat.isDirectory()) target = path.join(resolved, 'index.html');
+    } catch {
+      target = `${resolved}.html`;
+      await fs.stat(target);
+    }
     const ext = path.extname(target).toLowerCase();
     const content = await fs.readFile(target);
     const cacheControl =

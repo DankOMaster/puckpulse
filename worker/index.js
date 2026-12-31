@@ -743,18 +743,15 @@ export function createWorkerHandler({
       return jsonResponse({ error: 'API route not found.' }, 404);
     }
 
-    // Serve /admin cleanly from /admin.html
+    // Serve static assets through Cloudflare Workers Static Assets binding
+    // (Workers Assets automatically resolves /admin -> public/admin.html cleanly without redirect loops)
     if (env?.ASSETS && typeof env.ASSETS.fetch === 'function') {
-      if (path === '/admin' || path === '/admin/') {
-        const adminReq = new Request(new URL('/admin.html', url.origin), request);
-        const adminRes = await env.ASSETS.fetch(adminReq);
-        const secured = withSecurityHeaders(adminRes);
-        secured.headers.set('X-Robots-Tag', 'noindex, nofollow');
-        return secured;
-      }
-
       const assetRes = await env.ASSETS.fetch(request);
-      return withSecurityHeaders(assetRes);
+      const secured = withSecurityHeaders(assetRes);
+      if (path === '/admin' || path === '/admin/' || path === '/admin.html') {
+        secured.headers.set('X-Robots-Tag', 'noindex, nofollow');
+      }
+      return secured;
     }
 
     return jsonResponse({ error: 'Not found.' }, 404);
