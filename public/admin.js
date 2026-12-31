@@ -31,12 +31,35 @@ function getPassword() {
   return pw;
 }
 
-function fileToDataUrl(file) {
-  return new Promise((resolve, reject) => {
+/**
+ * Resize/compress phone screenshots client-side (max 1280px width, JPEG 0.85)
+ * so Retina iPhone/Android screenshots upload fast and never hit size caps.
+ */
+async function compressImageToDataUrl(file) {
+  const rawUrl = await new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result || ''));
     reader.onerror = () => reject(new Error('Could not read selected image.'));
     reader.readAsDataURL(file);
+  });
+
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const maxWidth = 1280;
+      const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+      const w = Math.max(1, Math.round(img.width * scale));
+      const h = Math.max(1, Math.round(img.height * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return resolve(rawUrl);
+      ctx.drawImage(img, 0, 0, w, h);
+      resolve(canvas.toDataURL('image/jpeg', 0.86));
+    };
+    img.onerror = () => resolve(rawUrl);
+    img.src = rawUrl;
   });
 }
 
@@ -44,14 +67,13 @@ async function handleScreenshotUpload(listNum, file) {
   const pw = getPassword();
   if (!pw || !file) return;
 
-  if (file.size > 3.8 * 1024 * 1024) {
-    showStatus('Screenshot is too large (max 3.8 MB).', 'err');
-    return;
-  }
-
   showStatus(`Reading Pick #${listNum} screenshot with Cloudflare Workers AI...`);
   try {
-    const image = await fileToDataUrl(file);
+    const image = await compressImageToDataUrl(file);
+    if (image.length > 3.8 * 1024 * 1024) {
+      showStatus('Screenshot is still too large after compression. Try cropping to the player list.', 'err');
+      return;
+    }
     const res = await fetch('/api/admin/parse-screenshot', {
       method: 'POST',
       headers: {

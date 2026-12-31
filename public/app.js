@@ -146,9 +146,22 @@ function renderAll() {
   if (!b) return;
 
   const gameCount = Array.isArray(b.games) ? b.games.length : 0;
-  els.slateDate.textContent = `${b.date} · ${gameCount} ${gameCount === 1 ? 'Game' : 'Games'}`;
+  els.slateDate.textContent = b.noGamesToday
+    ? `${b.date} · Off-Day`
+    : `${b.date} · ${gameCount} ${gameCount === 1 ? 'Game' : 'Games'}`;
 
-  renderTicketStrip();
+  const ticketActions = document.querySelector('.ticket-actions');
+  const toolbar = document.querySelector('.board-toolbar');
+  const mobileBar = document.getElementById('mobile-ticket-bar');
+
+  els.ticketSlots.classList.toggle('hidden', Boolean(b.noGamesToday));
+  ticketActions?.classList.toggle('hidden', Boolean(b.noGamesToday));
+  toolbar?.classList.toggle('hidden', Boolean(b.noGamesToday));
+  mobileBar?.classList.toggle('hidden', Boolean(b.noGamesToday));
+
+  if (!b.noGamesToday) {
+    renderTicketStrip();
+  }
   renderInjuries();
   renderBoard();
 }

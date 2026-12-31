@@ -16,32 +16,34 @@ export const DEFAULT_WEIGHTS = {
   basePriorMeanD: 0.11,
   basePriorGames: 8,
 
-  // Shooting percentage Empirical Bayes shrinkage (shots are ~3x less noisy than goals)
+  // Shooting percentage Empirical Bayes shrinkage (~200 shots needed for Sh% to stabilize in NHL)
   leagueShPctF: 0.12,
   leagueShPctD: 0.062,
-  shPctPriorShots: 75,
+  shPctPriorShots: 200,
 
-  // Exponential decay per game back (0.93 gives ~10-game half-life)
-  recencyDecay: 0.93,
+  // Exponential decay per game back (0.94 gives ~11-game half-life)
+  recencyDecay: 0.94,
 
-  // Blend between empirical Goal-Game rate (0.42) and shot-regressed Poisson rate (0.58)
-  poissonShotBlend: 0.58,
+  // Adaptive Poisson-shot blend: low-goal depth players lean more on repeatable shot volume
+  // (up to 0.88), while proven high-goal stars keep strong empirical goal-game weight (0.62)
+  poissonShotBlendMin: 0.62,
+  poissonShotBlendMax: 0.88,
 
   // Smoothing pseudocounts for conditional player patterns
-  repeatPriorWeight: 7,
-  droughtPriorWeight: 8,
-  venuePriorWeight: 10,
+  repeatPriorWeight: 10,
+  droughtPriorWeight: 11,
+  venuePriorWeight: 12,
 
   // Log-odds adjustment weights
-  repeatWeight: 1.9,
-  streakExtensionWeight: 0.6,
-  droughtBounceWeight: 1.65,
-  shotSurgeWeight: 0.45,
-  toiSurgeWeight: 0.35,
-  ppGoalRateWeight: 1.15,
-  venueWeight: 0.95,
-  opponentGaaWeight: 0.52,
-  backToBackPenalty: -0.09,
+  repeatWeight: 1.75,
+  streakExtensionWeight: 0.5,
+  droughtBounceWeight: 1.45,
+  shotSurgeWeight: 0.35,
+  toiSurgeWeight: 0.3,
+  ppGoalRateWeight: 1.0,
+  venueWeight: 0.8,
+  opponentGaaWeight: 0.45,
+  backToBackPenalty: -0.08,
   pp1Bonus: 0.08,
   evLine1Bonus: 0.06,
 
@@ -183,21 +185,27 @@ export function analyzePlayerPatterns({
   let expectedLambda = null;
   let poissonGoalGameProb = empiricalGoalGameProb;
   if (patternGp >= 4 && patternShots > 0) {
-    // Expected shots tonight blends recency-weighted shots (65%) with season shots (35%)
-    const expectedShots = recency.weightedShots * 0.65 + shotsPerGame * 0.35;
+    // Expected shots tonight blends stable season shots (55%) with recency-weighted shots (45%)
+    const expectedShots = shotsPerGame * 0.55 + recency.weightedShots * 0.45;
     // Slight TOI multiplier if player skates top-line minutes vs bottom-six
-    const avgToiMin = (recency.weightedToi * 0.65 + avgToiSeconds * 0.35) / 60;
-    const toiFactor = avgToiMin > 0 ? clamp(0.84 + (avgToiMin / 16) * 0.16, 0.82, 1.18) : 1;
+    const avgToiMin = (avgToiSeconds * 0.55 + recency.weightedToi * 0.45) / 60;
+    const toiFactor = avgToiMin > 0 ? clamp(0.86 + (avgToiMin / 16) * 0.14, 0.84, 1.16) : 1;
     expectedLambda = Math.max(0.03, expectedShots * regressedShPct * toiFactor);
     poissonGoalGameProb = clamp(1 - Math.exp(-expectedLambda), 0.03, 0.78);
   }
 
-  // Blend Poisson shot expectation with empirical goal-game rate
+  // Adaptive blend: when goal sample size is small (Pick #2/#3 depth players), rely more
+  // heavily on repeatable shot volume; when goal count is high (Pick #1 stars), trust empirical rate more.
   const hasShotModel = expectedLambda !== null;
+  const goalConfidence = clamp(patternGoals / 18, 0, 1);
+  const adaptiveShotBlend =
+    weights.poissonShotBlendMax -
+    goalConfidence * (weights.poissonShotBlendMax - weights.poissonShotBlendMin);
+
   const baseProb = hasShotModel
     ? clamp(
-        weights.poissonShotBlend * poissonGoalGameProb +
-          (1 - weights.poissonShotBlend) * empiricalGoalGameProb,
+        adaptiveShotBlend * poissonGoalGameProb +
+          (1 - adaptiveShotBlend) * empiricalGoalGameProb,
         0.03,
         0.78
       )
@@ -363,8 +371,8 @@ export function analyzePlayerPatterns({
   let deltaLogOdds = 0;
   const signals = [];
 
-  // 1. Active Post-Goal Momentum
-  if (currentGoalStreak >= 1 && afterGoalOpp >= 2) {
+  // 1. Active Post-Goal Momentum (require >= 3 repeat opportunities to avoid small-sample noise)
+  if (currentGoalStreak >= 1 && afterGoalOpp >= 3) {
     const repeatContrib = clamp(repeatLift * weights.repeatWeight, -0.3, 0.4);
     deltaLogOdds += repeatContrib;
 
