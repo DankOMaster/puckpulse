@@ -320,8 +320,9 @@ function renderStatusBar() {
 
   let liveBadge = '';
   const lg = state.liveGoals;
-  if (lg && lg.liveGames > 0) {
-    liveBadge = `<span class="status-live"><span class="live-dot" aria-hidden="true"></span>Live goals tracking (${lg.liveGames} live)</span>`;
+  const liveGamesCount = Number(lg?.liveGames) || 0;
+  if (lg && liveGamesCount > 0) {
+    liveBadge = `<span class="status-live"><span class="live-dot" aria-hidden="true"></span>Live goals tracking (${liveGamesCount} live)</span>`;
   } else if (lg && lg.allFinal) {
     liveBadge = `<span class="status-final">Final NHL goals checked</span>`;
   } else if (lg && lg.upcomingGames > 0) {

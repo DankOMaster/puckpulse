@@ -370,7 +370,7 @@ export function createWorkerHandler({
   fetcher = fetch,
   getCache = () => (typeof caches !== 'undefined' ? caches.default : null),
   getRateLimit = { maxRequests: 60, windowMs: 60_000 },
-  postRateLimit = { maxRequests: 12, windowMs: 60_000 },
+  postRateLimit = { maxRequests: 6, windowMs: 60_000 },
   adminRateLimit = { maxRequests: 10, windowMs: 60_000 },
 } = {}) {
   const checkGetLimit = createRateLimiter(getRateLimit);
@@ -566,7 +566,7 @@ export function createWorkerHandler({
               expirationTtl: PUBLISHED_LIST_TTL,
             }),
             env.PUCKPULSE_KV.put(publishedBoardKvKey(date), boardJson, {
-              expirationTtl: ttl,
+              expirationTtl: Math.max(ttl * 2, 1800),
             }),
             env.PUCKPULSE_KV.delete(autoBoardKvKey(date, listMode)),
             env.PUCKPULSE_KV.delete(liveGoalsKvKey(date)),
@@ -1119,7 +1119,8 @@ export function createWorkerHandler({
               ? publishedBoardKvKey(date)
               : autoBoardKvKey(date, listMode);
           await env.PUCKPULSE_KV.put(kvKey, bodyStr, {
-            expirationTtl: ttl,
+            expirationTtl:
+              board.source === 'tims-published' ? Math.max(ttl * 2, 1800) : ttl,
           });
         }
 
