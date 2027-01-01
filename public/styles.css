@@ -425,100 +425,6 @@ body {
   vertical-align: 1px;
 }
 
-/* CLS-Safe Reserved Ad Slots (collapsed cleanly until an active ad tag mounts) */
-.ad-slot {
-  display: none;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  background: var(--white);
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-sm);
-  padding: 8px 12px;
-  margin-block: 14px;
-  overflow: hidden;
-}
-
-.ad-slot.is-active {
-  display: flex;
-}
-
-.ad-slot ins.adsbygoogle {
-  display: block;
-  width: 100%;
-}
-
-.ad-slot ins.adsbygoogle[data-ad-status="unfilled"] {
-  display: none !important;
-}
-
-.ad-slot:has(ins.adsbygoogle[data-ad-status="unfilled"]) {
-  display: none;
-}
-
-.ad-slot-top {
-  min-height: 90px;
-}
-
-.ad-slot-mid {
-  min-height: 90px;
-  margin-top: 24px;
-}
-
-.ad-label {
-  font-family: var(--font-label);
-  font-size: 0.66rem;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: var(--ink-muted);
-}
-
-.ad-sponsor-link {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  width: 100%;
-  text-decoration: none;
-  color: var(--ink);
-  padding: 4px 6px;
-}
-
-.ad-sponsor-copy {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.ad-sponsor-copy strong {
-  font-size: 0.92rem;
-  color: var(--ink);
-}
-
-.ad-sponsor-copy span {
-  font-size: 0.8rem;
-  color: var(--ink-secondary);
-}
-
-.ad-sponsor-cta {
-  flex-shrink: 0;
-  font-family: var(--font-label);
-  font-size: 0.76rem;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--white);
-  background: var(--red);
-  padding: 7px 12px;
-  border-radius: var(--radius-sm);
-}
-
-.ad-sponsor-link:hover .ad-sponsor-cta {
-  background: var(--red-hover);
-}
-
 /* Board Source & Live Score Status Bar */
 .board-status-bar {
   display: flex;
@@ -1154,6 +1060,17 @@ body {
 .footer-inner p {
   margin: 0;
   max-width: 68ch;
+}
+
+.footer-inner a {
+  color: var(--ink);
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.footer-inner a:hover {
+  color: var(--red);
 }
 
 .footer-links {

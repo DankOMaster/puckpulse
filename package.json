@@ -3,7 +3,13 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Pattern-driven Tim Hortons NHL Hockey Challenge pick analyzer on Cloudflare Workers",
+  "license": "MIT",
+  "homepage": "https://getpuckpulse.pages.dev",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/DankOMaster/puckpulse.git"
+  },
+  "description": "Pattern-driven Tim Hortons NHL Hockey Challenge pick analyzer on Cloudflare Pages & Workers",
   "scripts": {
     "dev": "node server.mjs",
     "start": "node server.mjs",

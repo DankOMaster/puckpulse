@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>PuckPulse | Simple Tim Hortons NHL Hockey Challenge Pattern Picks</title>
-  <meta name="description" content="Pick your 3 Tim Hortons NHL Hockey Challenge scorers in seconds. Ranked by shot rate per 60, recent ice time, home/road matchups, opponent rest, and live NHL injury exclusions." />
+  <title>PuckPulse — Today’s Tim Hortons NHL Hockey Challenge Picks &amp; Helper</title>
+  <meta name="description" content="Free Tim Hortons NHL Hockey Challenge picks today for Pick #1, #2, and #3. Ranked from real NHL shot rate, recent ice time, home/road matchups, rest, and live NHL injury checks—no sign-up." />
   <meta name="theme-color" content="#c8102e" />
   <link rel="canonical" href="https://getpuckpulse.pages.dev/" />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
@@ -12,16 +12,17 @@
   <link rel="manifest" href="/manifest.webmanifest" />
 
   <meta property="og:type" content="website" />
-  <meta property="og:title" content="PuckPulse | Simple Tim Hortons NHL Hockey Challenge Picks" />
-  <meta property="og:description" content="Ranked Pick #1, #2, and #3 lists powered by real NHL scoring patterns and live injury checks. No cluttered stat tables, no sign-up." />
+  <meta property="og:site_name" content="PuckPulse" />
+  <meta property="og:title" content="PuckPulse — Today’s Tim Hortons NHL Hockey Challenge Picks" />
+  <meta property="og:description" content="Ranked Pick #1, #2, and #3 lists powered by real NHL scoring patterns, shot volume, matchups, and live injury checks. Free, no sign-up." />
   <meta property="og:url" content="https://getpuckpulse.pages.dev/" />
   <meta property="og:image" content="https://getpuckpulse.pages.dev/og-image.png" />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
   <meta property="og:image:alt" content="PuckPulse — Today's Best 3 NHL Hockey Challenge Picks" />
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="PuckPulse | Simple Tim Hortons NHL Hockey Challenge Picks" />
-  <meta name="twitter:description" content="Ranked Pick #1, #2, and #3 lists powered by real NHL scoring patterns and live injury checks." />
+  <meta name="twitter:title" content="PuckPulse — Today’s Tim Hortons NHL Hockey Challenge Picks" />
+  <meta name="twitter:description" content="Ranked Pick #1, #2, and #3 lists powered by real NHL scoring patterns and live injury checks. Free, no sign-up." />
   <meta name="twitter:image" content="https://getpuckpulse.pages.dev/og-image.png" />
 
   <link rel="preload" href="/assets/fonts/manrope-latin.woff2" as="font" type="font/woff2" crossorigin />
@@ -32,16 +33,50 @@
   <script type="application/ld+json">
     {
       "@context": "https://schema.org",
-      "@type": "WebApplication",
-      "name": "PuckPulse",
-      "applicationCategory": "SportsApplication",
-      "operatingSystem": "Web",
-      "description": "Pattern-driven goal probability rankings for Tim Hortons NHL Hockey Challenge Pick Lists 1, 2, and 3.",
-      "offers": {
-        "@type": "Offer",
-        "price": "0",
-        "priceCurrency": "CAD"
-      }
+      "@graph": [
+        {
+          "@type": "WebApplication",
+          "name": "PuckPulse",
+          "url": "https://getpuckpulse.pages.dev/",
+          "applicationCategory": "SportsApplication",
+          "operatingSystem": "Web",
+          "description": "Free pattern-driven goal probability rankings for Tim Hortons NHL Hockey Challenge Pick Lists 1, 2, and 3 with live NHL injury checks and goal tracking.",
+          "offers": {
+            "@type": "Offer",
+            "price": "0",
+            "priceCurrency": "CAD"
+          }
+        },
+        {
+          "@type": "FAQPage",
+          "mainEntity": [
+            {
+              "@type": "Question",
+              "name": "How does PuckPulse choose Tim Hortons NHL Hockey Challenge picks?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "PuckPulse ranks every player in Pick Lists 1, 2, and 3 using official NHL game logs—weighting recent ice time, shots per 60 minutes, single-goal game consistency, venue-adjusted opponent goals allowed, back-to-back rest, and live NHL injury exclusions."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "Does PuckPulse filter out injured NHL players before puck drop?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "Yes. PuckPulse checks live ESPN NHL injury feeds and recent game-log inactivity so players listed Out, IR, or LTIR are flagged and dropped from the top recommendations automatically."
+              }
+            },
+            {
+              "@type": "Question",
+              "name": "Is PuckPulse free and do I need an account?",
+              "acceptedAnswer": {
+                "@type": "Answer",
+                "text": "PuckPulse is completely free with no sign-up required. Your 3 daily selections stay locally in your browser."
+              }
+            }
+          ]
+        }
+      ]
     }
   </script>
 </head>
@@ -94,11 +129,6 @@
         Tested on <strong>2 NHL seasons</strong>: at least one of our 3 picks scored on <strong>78% of nights</strong> to keep streaks alive, and our picks beat standard goal-average lists with <strong>3× more perfect 3-for-3 nights</strong>.
       </p>
     </section>
-
-    <!-- CLS-Safe Top Ad Slot -->
-    <aside class="ad-slot ad-slot-top" aria-label="Advertisement" data-ad-position="top-banner">
-      <span class="ad-label">Advertisement</span>
-    </aside>
 
     <!-- Board Source & Live Score Status Bar -->
     <div id="board-status-bar" class="board-status-bar hidden" aria-live="polite"></div>
@@ -169,19 +199,14 @@
         </li>
       </ol>
     </section>
-
-    <!-- CLS-Safe Mid-Page Ad Slot -->
-    <aside class="ad-slot ad-slot-mid" aria-label="Advertisement" data-ad-position="bottom-banner">
-      <span class="ad-label">Advertisement</span>
-    </aside>
   </main>
 
   <footer class="site-footer">
     <div class="container footer-inner">
-      <p><strong>PuckPulse</strong> ranks players using official NHL game logs, shot rate, recent ice time, home/road matchups, rest, and live ESPN injuries. Not affiliated with Tim Hortons or the NHL.</p>
+      <p><strong>PuckPulse</strong> ranks Tim Hortons NHL Hockey Challenge players using official NHL game logs, shot rate, recent ice time, home/road matchups, rest, and live ESPN injuries. Open source on <a href="https://github.com/DankOMaster/puckpulse" target="_blank" rel="noopener noreferrer">GitHub</a>. Not affiliated with Tim Hortons or the NHL.</p>
       <div class="footer-links">
-        <a href="/privacy" class="btn-text">Privacy Policy</a>
-        <button type="button" id="btn-open-privacy" class="btn-text">Ad Disclosure</button>
+        <a href="/privacy" class="btn-text">Privacy</a>
+        <button type="button" id="btn-open-privacy" class="btn-text">About</button>
       </div>
     </div>
   </footer>
@@ -191,17 +216,17 @@
     <span id="mobile-ticket-text" class="mobile-ticket-summary">Loading picks...</span>
   </div>
 
-  <!-- Native Dialog: Privacy & Ad Disclosure -->
+  <!-- Native Dialog: Privacy & About -->
   <dialog id="privacy-dialog" class="modal-dialog" closedby="any" aria-labelledby="privacy-dialog-title">
     <div class="dialog-body">
       <div class="dialog-head">
-        <h2 id="privacy-dialog-title">Privacy &amp; Ad Disclosure</h2>
+        <h2 id="privacy-dialog-title">About &amp; Privacy</h2>
         <button type="button" class="btn-close" data-close-dialog="privacy-dialog" aria-label="Close">&times;</button>
       </div>
       <div class="prose-block">
         <p><strong>No sign-up required:</strong> PuckPulse does not collect accounts, emails, or passwords. Your 3 chosen picks stay strictly in your browser’s local storage.</p>
-        <p><strong>Self-hosted fonts:</strong> All typography is served directly from PuckPulse with zero third-party font tracking.</p>
-        <p><strong>Display advertising:</strong> PuckPulse is free to use and funded by non-intrusive display ads. Ad partners may use cookies in accordance with local consent rules.</p>
+        <p><strong>Self-hosted &amp; cookie-free analytics:</strong> All typography is self-hosted with zero third-party font tracking. Aggregate page views are measured with cookie-free Cloudflare Web Analytics.</p>
+        <p><strong>Open source:</strong> Inspect the goal pattern engine and backtests on <a href="https://github.com/DankOMaster/puckpulse" target="_blank" rel="noopener noreferrer">GitHub</a>.</p>
         <p><strong>Independent tool:</strong> PuckPulse is not endorsed by or affiliated with Tim Hortons, Restaurant Brands International, or the NHL.</p>
       </div>
       <div class="dialog-footer">

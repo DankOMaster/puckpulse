@@ -3,8 +3,6 @@
  * Automatic daily picks, zero sign-up, zero clutter.
  */
 
-import { AD_CONFIG } from './ads-config.js';
-
 const STORAGE_TICKET = 'puckpulse_ticket_v2';
 const LIVE_POLL_MS = 120_000; // Check live NHL goal scorers every 2 minutes
 
@@ -33,81 +31,6 @@ const els = {
   mobileTicketText: document.getElementById('mobile-ticket-text'),
   privacyDialog: document.getElementById('privacy-dialog'),
 };
-
-/* ---- Display Ad Slot Loader (Google AdSense or Direct Sponsor) ---- */
-function initAds() {
-  if (!AD_CONFIG || !AD_CONFIG.enabled) return;
-
-  const containers = {
-    top: document.querySelector('[data-ad-position="top-banner"]'),
-    bottom: document.querySelector('[data-ad-position="bottom-banner"]'),
-  };
-
-  if (AD_CONFIG.provider === 'adsense') {
-    const clientId = String(AD_CONFIG.adsense?.clientId || '').trim();
-    if (!/^ca-pub-\d{10,20}$/.test(clientId)) return;
-
-    const activePairs = [
-      ['top', String(AD_CONFIG.adsense?.slots?.top || '').trim()],
-      ['bottom', String(AD_CONFIG.adsense?.slots?.bottom || '').trim()],
-    ].filter(([key, slotId]) => containers[key] && /^\d{6,15}$/.test(slotId));
-
-    if (activePairs.length === 0) return;
-
-    // Load AdSense script once
-    if (!document.querySelector('script[data-puckpulse-adsense]')) {
-      const script = document.createElement('script');
-      script.async = true;
-      script.crossOrigin = 'anonymous';
-      script.dataset.puckpulseAdsense = '1';
-      script.src = `https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=${encodeURIComponent(clientId)}`;
-      script.onerror = () => {
-        for (const [key] of activePairs) {
-          containers[key]?.classList.remove('is-active');
-        }
-      };
-      document.head.appendChild(script);
-    }
-
-    for (const [key, slotId] of activePairs) {
-      const el = containers[key];
-      el.classList.add('is-active');
-      const ins = document.createElement('ins');
-      ins.className = 'adsbygoogle';
-      ins.setAttribute('data-ad-client', clientId);
-      ins.setAttribute('data-ad-slot', slotId);
-      ins.setAttribute('data-ad-format', 'horizontal');
-      ins.setAttribute('data-full-width-responsive', 'true');
-      el.appendChild(ins);
-      try {
-        (window.adsbygoogle = window.adsbygoogle || []).push({});
-      } catch {
-        el.classList.remove('is-active');
-      }
-    }
-    return;
-  }
-
-  if (AD_CONFIG.provider === 'sponsor') {
-    for (const key of ['top', 'bottom']) {
-      const el = containers[key];
-      const item = AD_CONFIG.sponsors?.[key];
-      if (!el || !item?.href || !item?.title) continue;
-      if (!/^https:\/\//i.test(item.href)) continue;
-      el.classList.add('is-active');
-      el.innerHTML = `
-        <span class="ad-label">${esc(item.label || 'Sponsored')}</span>
-        <a class="ad-sponsor-link" href="${esc(item.href)}" target="_blank" rel="noopener noreferrer sponsored">
-          <span class="ad-sponsor-copy">
-            <strong>${esc(item.title)}</strong>
-            ${item.description ? `<span>${esc(item.description)}</span>` : ''}
-          </span>
-          <span class="ad-sponsor-cta">${esc(item.cta || 'Learn More')}</span>
-        </a>
-      `;
-    }
-  }
-}
 
 function formatUpdatedClock(iso) {
   if (!iso) return '';
@@ -730,5 +653,4 @@ function bindEvents() {
 }
 
 bindEvents();
-initAds();
 fetchBoard();
