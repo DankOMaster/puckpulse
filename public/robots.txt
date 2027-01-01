@@ -4,4 +4,4 @@ Disallow: /api/
 Disallow: /admin
 Disallow: /admin.html
 
-Sitemap: https://puckpulse.app/sitemap.xml
+Sitemap: https://getpuckpulse.pages.dev/sitemap.xml

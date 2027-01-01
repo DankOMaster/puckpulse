@@ -9,7 +9,9 @@
     "start": "node server.mjs",
     "test": "node --test tests/patterns.test.mjs tests/board.test.mjs tests/worker.test.mjs",
     "backtest": "node scripts/run-backtest.mjs",
-    "deploy": "npx wrangler deploy",
+    "deploy:worker": "npx wrangler deploy",
+    "deploy:pages": "npx wrangler pages deploy ./public --project-name=getpuckpulse --branch=main",
+    "deploy": "npm run deploy:worker && npm run deploy:pages",
     "cf:dev": "npx wrangler dev"
   },
   "engines": {

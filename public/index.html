@@ -6,15 +6,23 @@
   <title>PuckPulse | Simple Tim Hortons NHL Hockey Challenge Pattern Picks</title>
   <meta name="description" content="Pick your 3 Tim Hortons NHL Hockey Challenge scorers in seconds. Ranked by shot rate per 60, recent ice time, home/road matchups, opponent rest, and live NHL injury exclusions." />
   <meta name="theme-color" content="#c8102e" />
-  <link rel="canonical" href="https://puckpulse.app/" />
+  <link rel="canonical" href="https://getpuckpulse.pages.dev/" />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
   <link rel="manifest" href="/manifest.webmanifest" />
 
   <meta property="og:type" content="website" />
   <meta property="og:title" content="PuckPulse | Simple Tim Hortons NHL Hockey Challenge Picks" />
   <meta property="og:description" content="Ranked Pick #1, #2, and #3 lists powered by real NHL scoring patterns and live injury checks. No cluttered stat tables, no sign-up." />
-  <meta property="og:url" content="https://puckpulse.app/" />
-  <meta name="twitter:card" content="summary" />
+  <meta property="og:url" content="https://getpuckpulse.pages.dev/" />
+  <meta property="og:image" content="https://getpuckpulse.pages.dev/og-image.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta property="og:image:alt" content="PuckPulse — Today's Best 3 NHL Hockey Challenge Picks" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="PuckPulse | Simple Tim Hortons NHL Hockey Challenge Picks" />
+  <meta name="twitter:description" content="Ranked Pick #1, #2, and #3 lists powered by real NHL scoring patterns and live injury checks." />
+  <meta name="twitter:image" content="https://getpuckpulse.pages.dev/og-image.png" />
 
   <link rel="preload" href="/assets/fonts/manrope-latin.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="preload" href="/assets/fonts/asta-sans-latin.woff2" as="font" type="font/woff2" crossorigin />
@@ -91,6 +99,9 @@
     <aside class="ad-slot ad-slot-top" aria-label="Advertisement" data-ad-position="top-banner">
       <span class="ad-label">Advertisement</span>
     </aside>
+
+    <!-- Board Source & Live Score Status Bar -->
+    <div id="board-status-bar" class="board-status-bar hidden" aria-live="polite"></div>
 
     <!-- Collapsible Injury Watch -->
     <details id="injury-panel" class="injury-panel hidden">
@@ -169,7 +180,8 @@
     <div class="container footer-inner">
       <p><strong>PuckPulse</strong> ranks players using official NHL game logs, shot rate, recent ice time, home/road matchups, rest, and live ESPN injuries. Not affiliated with Tim Hortons or the NHL.</p>
       <div class="footer-links">
-        <button type="button" id="btn-open-privacy" class="btn-text">Privacy &amp; Ads</button>
+        <a href="/privacy" class="btn-text">Privacy Policy</a>
+        <button type="button" id="btn-open-privacy" class="btn-text">Ad Disclosure</button>
       </div>
     </div>
   </footer>
@@ -199,5 +211,6 @@
   </dialog>
 
   <script type="module" src="/app.js"></script>
+  <script defer src="https://static.cloudflareinsights.com/beacon.min.js" data-cf-beacon='{"token": "236ef77dddf14cf8826373e4b39c14af"}'></script>
 </body>
 </html>

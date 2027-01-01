@@ -21,6 +21,7 @@ export async function buildDailyBoard({
   listMode = 'auto',
   manualInput = null,
   fetcher = fetch,
+  kv = null,
 } = {}) {
   const startedAt = Date.now();
 
@@ -62,6 +63,7 @@ export async function buildDailyBoard({
     manualInput,
     playingTeams,
     fetcher,
+    kv,
   });
 
   // Deduplicate NHL player IDs across the 3 lists so each player's game log is fetched once

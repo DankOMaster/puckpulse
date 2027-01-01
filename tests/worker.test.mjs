@@ -265,7 +265,7 @@ test('Admin secret comparison is strict and admin publish persists official list
   assert.equal(publicBoard.source, 'tims-published');
   assert.equal(publicBoard.lists[1][0].name, 'Connor McDavid');
 
-  // Clear published lists -> deletes KV entries
+  // Clear published lists -> deletes published KV entries (roster cache may remain warm)
   const delRes = await worker.fetch(
     new Request('https://puckpulse.app/api/admin/publish?date=2026-12-31', {
       method: 'DELETE',
@@ -274,7 +274,95 @@ test('Admin secret comparison is strict and admin publish persists official list
     env
   );
   assert.equal(delRes.status, 200);
-  assert.equal(kv.store.size, 0);
+  assert.equal(kv.store.has('published-lists:2026-12-31'), false);
+  assert.equal(kv.store.has('board:2026-12-31:published'), false);
+});
+
+test('Worker caches auto boards, live goals, and all NHL rosters in KV and serves friendly 404 HTML', async () => {
+  const kv = createMockKv();
+  let upstreamCalls = 0;
+  const baseFetcher = createMockUpstreamFetcher();
+  const countingFetcher = async (url) => {
+    upstreamCalls++;
+    return baseFetcher(url);
+  };
+
+  const worker = createWorkerHandler({
+    fetcher: countingFetcher,
+    getCache: () => null,
+  });
+
+  const env = { PUCKPULSE_KV: kv };
+
+  // First auto board request populates KV
+  const res1 = await worker.fetch(
+    new Request('https://getpuckpulse.pages.dev/api/board?date=2026-12-31'),
+    env
+  );
+  assert.equal(res1.status, 200);
+  const callsAfterFirst = upstreamCalls;
+  assert.ok(callsAfterFirst > 0);
+  assert.equal(kv.store.has('board:2026-12-31:auto:auto'), true);
+
+  // Fresh Worker instance (cold isolate memory) should serve straight from KV with 0 upstream calls
+  const coldWorker = createWorkerHandler({
+    fetcher: countingFetcher,
+    getCache: () => null,
+  });
+  const res2 = await coldWorker.fetch(
+    new Request('https://getpuckpulse.pages.dev/api/board?date=2026-12-31'),
+    env
+  );
+  assert.equal(res2.status, 200);
+  assert.equal(res2.headers.get('X-PuckPulse-Cache'), 'KV-AUTO');
+  assert.equal(upstreamCalls, callsAfterFirst);
+
+  // Friendly HTML 404 on unknown non-API route and noindex header on *.workers.dev
+  const notFound = await worker.fetch(
+    new Request('https://puckpulse.example.workers.dev/does-not-exist'),
+    {
+      ASSETS: {
+        async fetch(req) {
+          if (new URL(req.url).pathname === '/404.html') {
+            return new Response('<html><body><h1>Page Not Found</h1></body></html>', {
+              status: 200,
+              headers: { 'Content-Type': 'text/html; charset=utf-8' },
+            });
+          }
+          return new Response('Not found', { status: 404 });
+        },
+      },
+    }
+  );
+  assert.equal(notFound.status, 404);
+  assert.equal(notFound.headers.get('X-Robots-Tag'), 'noindex, nofollow');
+  const html = await notFound.text();
+  assert.ok(html.includes('Page Not Found'));
+});
+
+test('Pages Function API proxy forwards requests to PUCKPULSE_WORKER service binding', async () => {
+  const { onRequest } = await import('../functions/api/[[path]].js');
+  const res = await onRequest({
+    request: new Request('https://getpuckpulse.pages.dev/api/health'),
+    env: {
+      PUCKPULSE_WORKER: {
+        async fetch(req) {
+          return new Response(JSON.stringify({ proxied: new URL(req.url).pathname }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        },
+      },
+    },
+  });
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { proxied: '/api/health' });
+
+  const unconfigured = await onRequest({
+    request: new Request('https://getpuckpulse.pages.dev/api/health'),
+    env: {},
+  });
+  assert.equal(unconfigured.status, 503);
 });
 
 test('Worker /api/live-goals extracts real scorers and ignores shootout goals', async () => {

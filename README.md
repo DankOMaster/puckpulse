@@ -20,13 +20,17 @@ npm run dev       # Start local server at http://127.0.0.1:8787
 npm run backtest  # Run walk-forward causal backtest (add -- --live for live NHL logs)
 ```
 
-## Deploy to Cloudflare Workers
+## Deploy to Cloudflare (Pages + Workers)
+Public site: `https://getpuckpulse.pages.dev` (Cloudflare Pages proxying `/api/*` via zero-hop Service Binding `PUCKPULSE_WORKER` to the `puckpulse` Worker).
+
 ```bash
-npx wrangler deploy
+npm run deploy:worker   # Deploy Worker (Cron, KV, Workers AI, /api/*)
+npm run deploy:pages    # Deploy Pages (public assets + functions/api proxy)
+npm run deploy          # Deploy both
 ```
 `wrangler.jsonc` configures:
-- **Workers Static Assets** (`./public`) with Worker-first API routing (`/api/board`, `/api/custom-board`, `/api/player/:id`, `/api/health`)
-- **Cron Trigger** (`*/15 * * * *`) to pre-warm the daily board at the edge
+- **Workers Static Assets** (`./public`) with Worker-first API routing (`/api/board`, `/api/live-goals`, `/api/custom-board`, `/api/player/:id`, `/api/health`)
+- **Cron Trigger** (`*/15 * * * *`) to keep all 32 NHL rosters and the daily board warm in Cloudflare KV
 - **Workers Logs & Traces** observability enabled
 
 ## Monetization & Compliance

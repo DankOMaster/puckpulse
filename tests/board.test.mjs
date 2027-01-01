@@ -1,7 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildDailyBoard } from '../src/service/board.js';
-import { parseCommunityPicksPayload, parseManualListInput } from '../src/providers/tims-lists.js';
+import {
+  parseCommunityPicksPayload,
+  parseManualListInput,
+  warmRosterCache,
+  loadPickLists,
+} from '../src/providers/tims-lists.js';
 import { parseEspnInjuriesPayload } from '../src/providers/injuries.js';
 
 function createMockFetcher() {
@@ -213,4 +218,68 @@ test('parseEspnInjuriesPayload never leaks injuries across teams for same-name p
   // Sebastian Aho (NYI) is injured, Sebastian Aho (CAR) must NOT be flagged!
   assert.equal(idx.lookup('Sebastian Aho', 'NYI')?.severity, 'OUT');
   assert.equal(idx.lookup('Sebastian Aho', 'CAR'), null);
+});
+
+test('warmRosterCache resolves players across 24+ teams with zero roster subrequests once cached in KV', async () => {
+  const store = new Map();
+  const kv = {
+    async get(k) {
+      return store.has(k) ? store.get(k) : null;
+    },
+    async put(k, v) {
+      store.set(k, String(v));
+    },
+  };
+
+  const teams24 = [
+    'ANA', 'BOS', 'BUF', 'CGY', 'CAR', 'CHI', 'COL', 'CBJ',
+    'DAL', 'DET', 'EDM', 'FLA', 'LAK', 'MIN', 'MTL', 'NSH',
+    'NJD', 'NYI', 'NYR', 'OTT', 'PHI', 'PIT', 'TOR', 'WPG',
+  ];
+
+  let rosterFetches = 0;
+  const fetcher = async (url) => {
+    const m = String(url).match(/\/roster\/([A-Z]{3})\/current/);
+    if (m) {
+      rosterFetches++;
+      const team = m[1];
+      return new Response(
+        JSON.stringify({
+          forwards: [
+            {
+              id: 8480000 + teams24.indexOf(team),
+              firstName: { default: `Star${team}` },
+              lastName: { default: 'Scorer' },
+              positionCode: 'C',
+            },
+          ],
+          defensemen: [],
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response('{}', { status: 404 });
+  };
+
+  // Warm across 2 incremental Cron ticks (12 teams each = all 24 teams cached)
+  const tick1 = await warmRosterCache({ kv, teams: teams24, maxFetch: 12, fetcher });
+  assert.equal(tick1.fetchedCount, 12);
+  const tick2 = await warmRosterCache({ kv, teams: teams24, maxFetch: 12, fetcher });
+  assert.equal(tick2.fetchedCount, 12);
+  assert.equal(tick2.cachedTeamCount, 24);
+  assert.equal(rosterFetches, 24);
+
+  // Now resolve players from team #24 (WPG, beyond old 18-team cap) with ZERO roster HTTP calls
+  const result = await loadPickLists({
+    mode: 'manual',
+    manualInput: { list1: 'StarWPG Scorer', list2: 'StarTOR Scorer', list3: 'StarANA Scorer' },
+    playingTeams: teams24,
+    fetcher,
+    kv,
+  });
+  assert.equal(rosterFetches, 24);
+  assert.equal(result.lists[1][0].team, 'WPG');
+  assert.equal(result.lists[1][0].playerId, 8480023);
+  assert.equal(result.lists[2][0].team, 'TOR');
+  assert.equal(result.lists[3][0].team, 'ANA');
 });

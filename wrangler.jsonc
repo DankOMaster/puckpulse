@@ -1,7 +1,7 @@
 {
   "name": "puckpulse",
   "main": "worker/index.js",
-  "compatibility_date": "2026-12-31",
+  "compatibility_date": "2027-01-01",
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",
@@ -27,7 +27,7 @@
   },
   "vars": {
     "APP_ENV": "production",
-    "BOARD_CACHE_TTL_SECONDS": "600",
+    "BOARD_CACHE_TTL_SECONDS": "900",
     "LIST_PROVIDER": "auto"
   }
 }

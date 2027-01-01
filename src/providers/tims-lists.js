@@ -11,6 +11,16 @@ import {
 } from './nhl.js';
 
 const COMMUNITY_PICKS_URL = 'https://api.hockeychallengehelper.com/api/picks';
+export const ROSTER_CACHE_KEY = 'nhl-rosters:v1';
+const ROSTER_SOFT_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+const ROSTER_KV_TTL_SECONDS = 48 * 60 * 60; // 48 hours hard expiry
+
+export const ALL_NHL_TEAMS = [
+  'ANA', 'BOS', 'BUF', 'CGY', 'CAR', 'CHI', 'COL', 'CBJ',
+  'DAL', 'DET', 'EDM', 'FLA', 'LAK', 'MIN', 'MTL', 'NSH',
+  'NJD', 'NYI', 'NYR', 'OTT', 'PHI', 'PIT', 'SJS', 'SEA',
+  'STL', 'TBL', 'TOR', 'UTA', 'VAN', 'VGK', 'WSH', 'WPG',
+];
 
 /**
  * Normalize a single player entry from any pick-list feed.
@@ -135,7 +145,7 @@ export async function fetchCommunityTimsLists(fetcher = fetch, timeoutMs = 6000)
     const res = await fetcher(COMMUNITY_PICKS_URL, {
       headers: {
         Accept: 'application/json',
-        'User-Agent': 'PuckPulse/1.0 (+https://puckpulse.app)',
+        'User-Agent': 'PuckPulse/1.0 (+https://getpuckpulse.pages.dev)',
       },
       signal: controller.signal,
     });
@@ -158,17 +168,119 @@ export async function fetchCommunityTimsLists(fetcher = fetch, timeoutMs = 6000)
   }
 }
 
+async function readRosterStore(kv) {
+  if (!kv || typeof kv.get !== 'function') return { teams: {} };
+  try {
+    const raw = await kv.get(ROSTER_CACHE_KEY);
+    if (!raw) return { teams: {} };
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed.teams === 'object' && parsed.teams !== null) {
+      return parsed;
+    }
+  } catch {
+    // ignore malformed KV entry
+  }
+  return { teams: {} };
+}
+
+async function writeRosterStore(kv, store) {
+  if (!kv || typeof kv.put !== 'function') return;
+  try {
+    await kv.put(ROSTER_CACHE_KEY, JSON.stringify(store), {
+      expirationTtl: ROSTER_KV_TTL_SECONDS,
+    });
+  } catch {
+    // non-fatal KV cache write failure
+  }
+}
+
+/**
+ * Incrementally warm active NHL team rosters in Cloudflare KV (1 single KV key for all 32 teams)
+ * so name resolution covers every NHL team with zero subrequests on busy nights.
+ */
+export async function warmRosterCache({
+  kv = null,
+  teams = ALL_NHL_TEAMS,
+  maxFetch = 10,
+  fetcher = fetch,
+} = {}) {
+  const uniqueTeams = [...new Set(teams.map(normalizeTeamAbbrev).filter(Boolean))];
+  const store = await readRosterStore(kv);
+  const now = Date.now();
+
+  const staleOrMissing = uniqueTeams.filter((team) => {
+    const entry = store.teams[team];
+    return !entry || !Array.isArray(entry.skaters) || now - (entry.fetchedAt || 0) > ROSTER_SOFT_TTL_MS;
+  });
+
+  const toFetch = staleOrMissing.slice(0, Math.max(0, maxFetch));
+  let fetchedCount = 0;
+
+  if (toFetch.length > 0) {
+    const fetched = await mapWithConcurrency(toFetch, 5, async (team) => {
+      try {
+        const skaters = await fetchTeamRoster(team, fetcher);
+        return { team, skaters };
+      } catch {
+        return { team, skaters: null };
+      }
+    });
+
+    for (const item of fetched) {
+      if (item.skaters && item.skaters.length > 0) {
+        store.teams[item.team] = { fetchedAt: now, skaters: item.skaters };
+        fetchedCount++;
+      }
+    }
+
+    if (fetchedCount > 0 && kv) {
+      await writeRosterStore(kv, store);
+    }
+  }
+
+  const skaters = [];
+  for (const team of uniqueTeams) {
+    const entry = store.teams[team];
+    if (entry && Array.isArray(entry.skaters)) {
+      skaters.push(...entry.skaters);
+    }
+  }
+
+  return {
+    skaters,
+    fetchedCount,
+    cachedTeamCount: Object.keys(store.teams).length,
+    remainingStale: Math.max(0, staleOrMissing.length - toFetch.length),
+  };
+}
+
 /**
  * Fetch active skaters with season scoring stats for tonight's playing teams.
- * Falls back to team rosters if club-stats is unavailable.
+ * Uses KV roster cache (all 32 teams) when resolving player names so busy 15-game nights
+ * never drop teams or exceed Cloudflare Workers' 50-subrequest limit.
  */
-export async function fetchTodayActiveSkaters(teamAbbrevs, fetcher = fetch, withStats = false) {
+export async function fetchTodayActiveSkaters(
+  teamAbbrevs,
+  fetcher = fetch,
+  withStats = false,
+  { kv = null, maxFetch = 12 } = {}
+) {
+  const uniqueTeams = [...new Set(teamAbbrevs.map(normalizeTeamAbbrev).filter(Boolean))];
+
+  if (!withStats && kv) {
+    const targetTeams = uniqueTeams.length > 0 ? uniqueTeams : ALL_NHL_TEAMS;
+    const { skaters } = await warmRosterCache({
+      kv,
+      teams: targetTeams,
+      maxFetch,
+      fetcher,
+    });
+    return skaters;
+  }
+
   // Keep subrequests well inside Cloudflare Workers Free plan limits (50/invocation)
-  const uniqueTeams = [...new Set(teamAbbrevs.map(normalizeTeamAbbrev).filter(Boolean))].slice(
-    0,
-    withStats ? 10 : 18
-  );
-  const rosters = await mapWithConcurrency(uniqueTeams, 6, async (team) => {
+  const boundedTeams = uniqueTeams.slice(0, withStats ? 10 : 20);
+  const rosters = await mapWithConcurrency(boundedTeams, 6, async (team) => {
     try {
       if (withStats) {
         const stats = await fetchTeamClubStats(team, fetcher);
@@ -383,6 +495,34 @@ export function buildNhlSlateFallbackLists(rosterSkaters, maxPerList = 12) {
   };
 }
 
+function hasUnresolvedPlayers(lists) {
+  return [1, 2, 3].some((n) => (lists[n] || []).some((p) => !p.playerId));
+}
+
+/**
+ * Resolve names against KV-cached rosters first (0 HTTP subrequests when warm),
+ * only fetching missing playing teams if any player remains unresolved.
+ */
+async function resolveWithKvRosterCache(rawLists, playingTeams, fetcher, kv) {
+  if (!hasUnresolvedPlayers(rawLists)) return rawLists;
+
+  if (kv) {
+    const store = await readRosterStore(kv);
+    const allCachedSkaters = Object.values(store.teams).flatMap((e) =>
+      Array.isArray(e?.skaters) ? e.skaters : []
+    );
+    if (allCachedSkaters.length > 0) {
+      const firstPass = resolvePlayersAgainstRoster(rawLists, allCachedSkaters);
+      if (!hasUnresolvedPlayers(firstPass)) {
+        return firstPass;
+      }
+    }
+  }
+
+  const skaters = await fetchTodayActiveSkaters(playingTeams, fetcher, false, { kv, maxFetch: 12 });
+  return resolvePlayersAgainstRoster(rawLists, skaters);
+}
+
 /**
  * Unified pluggable list loader.
  */
@@ -391,16 +531,16 @@ export async function loadPickLists({
   manualInput = null,
   playingTeams = [],
   fetcher = fetch,
+  kv = null,
 }) {
   if (manualInput) {
     const parsed = parseManualListInput(manualInput);
     const total = parsed[1].length + parsed[2].length + parsed[3].length;
     if (total > 0) {
-      const skaters = await fetchTodayActiveSkaters(playingTeams, fetcher);
       return {
         source: 'manual-override',
         sourceLabel: 'Custom Pasted Tim’s Lists',
-        lists: resolvePlayersAgainstRoster(parsed, skaters),
+        lists: await resolveWithKvRosterCache(parsed, playingTeams, fetcher, kv),
       };
     }
   }
@@ -408,13 +548,9 @@ export async function loadPickLists({
   if (mode === 'auto' || mode === 'community') {
     try {
       const live = await fetchCommunityTimsLists(fetcher);
-      // If any player lacks an NHL playerId, resolve against today's active rosters
-      const needsResolution = [1, 2, 3].some((n) =>
-        live.lists[n].some((p) => !p.playerId)
-      );
-      if (needsResolution && playingTeams.length > 0) {
-        const skaters = await fetchTodayActiveSkaters(playingTeams, fetcher);
-        live.lists = resolvePlayersAgainstRoster(live.lists, skaters);
+      // If any player lacks an NHL playerId, resolve against cached/active rosters
+      if (hasUnresolvedPlayers(live.lists) && (playingTeams.length > 0 || kv)) {
+        live.lists = await resolveWithKvRosterCache(live.lists, playingTeams, fetcher, kv);
       }
       return live;
     } catch {

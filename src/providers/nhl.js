@@ -9,7 +9,7 @@ import {
 const NHL_WEB_BASE = 'https://api-web.nhle.com/v1';
 const REQUEST_HEADERS = {
   Accept: 'application/json',
-  'User-Agent': 'PuckPulse/1.0 (+https://puckpulse.app)',
+  'User-Agent': 'PuckPulse/1.0 (+https://getpuckpulse.pages.dev)',
 };
 
 async function fetchJson(url, fetcher = fetch, timeoutMs = 8000) {

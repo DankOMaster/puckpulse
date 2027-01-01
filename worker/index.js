@@ -1,6 +1,7 @@
 import { buildDailyBoard } from '../src/service/board.js';
 import { getHockeyDayET, normalizeName, shortNameKey } from '../src/engine/normalize.js';
 import { fetchPlayerGameLog, fetchLiveGoalScorers } from '../src/providers/nhl.js';
+import { warmRosterCache, ALL_NHL_TEAMS } from '../src/providers/tims-lists.js';
 import { analyzePlayerPatterns } from '../src/engine/patterns.js';
 import { buildOfflinePreviewBoard } from '../src/service/offline-preview.js';
 
@@ -70,7 +71,7 @@ export function getSecurityHeaders(contentType = 'application/json; charset=utf-
     'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
     'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
     'Content-Security-Policy':
-      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: https://assets.nhle.com; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+      "default-src 'self'; script-src 'self' https://static.cloudflareinsights.com https://pagead2.googlesyndication.com https://ep2.adtrafficquality.google; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: https://assets.nhle.com https://pagead2.googlesyndication.com https://googleads.g.doubleclick.net https://tpc.googlesyndication.com https://ep1.adtrafficquality.google; frame-src https://googleads.g.doubleclick.net https://tpc.googlesyndication.com https://ep2.adtrafficquality.google https://www.google.com; connect-src 'self' https://cloudflareinsights.com https://pagead2.googlesyndication.com https://googleads.g.doubleclick.net https://ep1.adtrafficquality.google https://ep2.adtrafficquality.google; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
   };
 }
 
@@ -188,11 +189,7 @@ async function readBoundedJson(request, maxBytes = MAX_POST_BYTES) {
   }
   const text = new TextDecoder().decode(combined);
   try {
-    try {
-      return JSON.parse(text || '{}');
-    } catch {
-      throw Object.assign(new Error('Invalid JSON request body.'), { status: 400 });
-    }
+    return JSON.parse(text || '{}');
   } catch {
     throw Object.assign(new Error('Invalid JSON request body.'), { status: 400 });
   }
@@ -231,11 +228,11 @@ function validateManualPayload(body) {
 }
 
 function boardCacheKeyUrl(date, mode) {
-  return `https://puckpulse.cache/v7/api/board?date=${date}&mode=${mode}`;
+  return `https://puckpulse.cache/v8/api/board?date=${date}&mode=${mode}`;
 }
 
 function liveGoalsCacheKeyUrl(date) {
-  return `https://puckpulse.cache/v1/api/live-goals?date=${date}`;
+  return `https://puckpulse.cache/v2/api/live-goals?date=${date}`;
 }
 
 function publishedListsKvKey(date) {
@@ -246,13 +243,47 @@ function publishedBoardKvKey(date) {
   return `board:${date}:published`;
 }
 
+function autoBoardKvKey(date, mode) {
+  return `board:${date}:auto:${mode}`;
+}
+
+function liveGoalsKvKey(date) {
+  return `live-goals:${date}`;
+}
+
+function createMemoryCache(maxEntries = 24) {
+  const map = new Map();
+  return {
+    get(key) {
+      const entry = map.get(key);
+      if (!entry) return null;
+      if (Date.now() > entry.expiresAt) {
+        map.delete(key);
+        return null;
+      }
+      return entry;
+    },
+    set(key, value, ttlMs, meta = null) {
+      if (map.size >= maxEntries) {
+        const firstKey = map.keys().next().value;
+        if (firstKey !== undefined) map.delete(firstKey);
+      }
+      map.set(key, { value, meta, expiresAt: Date.now() + ttlMs });
+    },
+    delete(key) {
+      map.delete(key);
+    },
+  };
+}
+
 /**
  * Build a board honoring KV-published Tims lists first, then falling back to auto mode.
  */
 async function buildBoardWithKvPriority({ date, listMode, env, fetcher }) {
+  const kv = env?.PUCKPULSE_KV || null;
   let publishedInput = null;
-  if (env?.PUCKPULSE_KV) {
-    const raw = await env.PUCKPULSE_KV.get(publishedListsKvKey(date));
+  if (kv) {
+    const raw = await kv.get(publishedListsKvKey(date));
     if (raw) {
       try {
         publishedInput = JSON.parse(raw);
@@ -272,6 +303,7 @@ async function buildBoardWithKvPriority({ date, listMode, env, fetcher }) {
         list3: publishedInput.list3,
       },
       fetcher,
+      kv,
     });
     return {
       ...board,
@@ -281,7 +313,7 @@ async function buildBoardWithKvPriority({ date, listMode, env, fetcher }) {
     };
   }
 
-  return buildDailyBoard({ date, listMode, fetcher });
+  return buildDailyBoard({ date, listMode, fetcher, kv });
 }
 
 /**
@@ -344,6 +376,8 @@ export function createWorkerHandler({
   const checkGetLimit = createRateLimiter(getRateLimit);
   const checkPostLimit = createRateLimiter(postRateLimit);
   const checkAdminLimit = createRateLimiter(adminRateLimit);
+  const memBoardCache = createMemoryCache(16);
+  const memLiveGoalsCache = createMemoryCache(16);
 
   async function requireAdmin(request, env) {
     if (!env?.ADMIN_PASSWORD) {
@@ -503,7 +537,7 @@ export function createWorkerHandler({
             list3: body.list3 || '',
           };
 
-          // Build the full ranked V2 board immediately using live NHL logs & ESPN injuries
+          // Build the full ranked V5 board immediately using live NHL logs & ESPN injuries
           const built = await buildDailyBoard({
             date,
             listMode: 'manual',
@@ -513,6 +547,7 @@ export function createWorkerHandler({
               list3: storedLists.list3,
             },
             fetcher,
+            kv: env.PUCKPULSE_KV,
           });
 
           const publishedBoard = {
@@ -525,7 +560,7 @@ export function createWorkerHandler({
           const boardJson = JSON.stringify(publishedBoard);
 
           // Persist BOTH raw published lists (24h, so Cron keeps refreshing injuries)
-          // and precomputed board JSON (10m) in Cloudflare KV
+          // and precomputed board JSON in Cloudflare KV, and clear stale auto/live-goals caches
           await Promise.all([
             env.PUCKPULSE_KV.put(publishedListsKvKey(date), JSON.stringify(storedLists), {
               expirationTtl: PUBLISHED_LIST_TTL,
@@ -533,7 +568,12 @@ export function createWorkerHandler({
             env.PUCKPULSE_KV.put(publishedBoardKvKey(date), boardJson, {
               expirationTtl: ttl,
             }),
+            env.PUCKPULSE_KV.delete(autoBoardKvKey(date, listMode)),
+            env.PUCKPULSE_KV.delete(liveGoalsKvKey(date)),
           ]);
+
+          memBoardCache.set(`${date}:${listMode}`, boardJson, Math.min(120_000, ttl * 1000), 'KV-PUBLISHED');
+          memLiveGoalsCache.delete(date);
 
           // Immediately refresh edge cache so all visitors see the new picks within 1 second
           const cache = getCache();
@@ -621,16 +661,22 @@ export function createWorkerHandler({
           return jsonResponse({ error: 'Invalid date.' }, 400);
         }
 
+        const listMode = String(env?.LIST_PROVIDER || 'auto');
+
         if (env?.PUCKPULSE_KV) {
           await Promise.all([
             env.PUCKPULSE_KV.delete(publishedListsKvKey(date)),
             env.PUCKPULSE_KV.delete(publishedBoardKvKey(date)),
+            env.PUCKPULSE_KV.delete(autoBoardKvKey(date, listMode)),
+            env.PUCKPULSE_KV.delete(liveGoalsKvKey(date)),
           ]);
         }
 
+        memBoardCache.delete(`${date}:${listMode}`);
+        memLiveGoalsCache.delete(date);
+
         const cache = getCache();
         if (cache) {
-          const listMode = String(env?.LIST_PROVIDER || 'auto');
           const delTask = Promise.all([
             cache.delete(new Request(boardCacheKeyUrl(date, listMode))),
             cache.delete(new Request(liveGoalsCacheKeyUrl(date))),
@@ -671,6 +717,20 @@ export function createWorkerHandler({
           );
         }
 
+        const memHit = memLiveGoalsCache.get(date);
+        if (memHit) {
+          return new Response(memHit.value, {
+            status: 200,
+            headers: {
+              ...getSecurityHeaders(),
+              'Cache-Control': memHit.meta?.allFinal
+                ? 'public, max-age=300, stale-while-revalidate=600'
+                : 'public, max-age=60, stale-while-revalidate=90',
+              'X-PuckPulse-Cache': 'MEM-HIT',
+            },
+          });
+        }
+
         const cache = getCache();
         const cacheKey = new Request(liveGoalsCacheKeyUrl(date));
         if (cache) {
@@ -679,6 +739,29 @@ export function createWorkerHandler({
             const resp = withSecurityHeaders(cached);
             resp.headers.set('X-PuckPulse-Cache', 'HIT');
             return resp;
+          }
+        }
+
+        if (env?.PUCKPULSE_KV) {
+          const kvGoals = await env.PUCKPULSE_KV.get(liveGoalsKvKey(date));
+          if (kvGoals) {
+            let allFinal = false;
+            try {
+              allFinal = Boolean(JSON.parse(kvGoals)?.allFinal);
+            } catch {
+              // ignore
+            }
+            memLiveGoalsCache.set(date, kvGoals, allFinal ? 180_000 : 45_000, { allFinal });
+            return new Response(kvGoals, {
+              status: 200,
+              headers: {
+                ...getSecurityHeaders(),
+                'Cache-Control': allFinal
+                  ? 'public, max-age=300, stale-while-revalidate=600'
+                  : 'public, max-age=60, stale-while-revalidate=90',
+                'X-PuckPulse-Cache': 'KV-HIT',
+              },
+            });
           }
         }
 
@@ -701,7 +784,13 @@ export function createWorkerHandler({
             }
           }
 
-          const response = new Response(JSON.stringify(result), {
+          const bodyStr = JSON.stringify(result);
+          const kvTtl = result.allFinal ? 600 : result.liveGames > 0 ? 120 : 180;
+          memLiveGoalsCache.set(date, bodyStr, result.allFinal ? 180_000 : 45_000, {
+            allFinal: result.allFinal,
+          });
+
+          const response = new Response(bodyStr, {
             status: 200,
             headers: {
               ...getSecurityHeaders(),
@@ -712,10 +801,17 @@ export function createWorkerHandler({
             },
           });
 
-          if (cache) {
-            const putTask = cache.put(cacheKey, response.clone());
-            if (ctx?.waitUntil) ctx.waitUntil(putTask);
-            else await putTask;
+          const bgTasks = [];
+          if (cache) bgTasks.push(cache.put(cacheKey, response.clone()));
+          if (env?.PUCKPULSE_KV) {
+            bgTasks.push(
+              env.PUCKPULSE_KV.put(liveGoalsKvKey(date), bodyStr, { expirationTtl: kvTtl })
+            );
+          }
+          if (bgTasks.length > 0) {
+            const allTasks = Promise.all(bgTasks);
+            if (ctx?.waitUntil) ctx.waitUntil(allTasks);
+            else await allTasks;
           }
           return response;
         } catch (err) {
@@ -753,6 +849,19 @@ export function createWorkerHandler({
           });
         }
 
+        const memBoardKey = `${date}:${listMode}`;
+        const memBoard = memBoardCache.get(memBoardKey);
+        if (memBoard) {
+          return new Response(memBoard.value, {
+            status: 200,
+            headers: {
+              ...getSecurityHeaders(),
+              'Cache-Control': `public, max-age=${Math.min(180, ttl)}, stale-while-revalidate=${ttl}`,
+              'X-PuckPulse-Cache': memBoard.meta || 'MEM-HIT',
+            },
+          });
+        }
+
         // 1. Check Cloudflare Edge Cache API
         const cache = getCache();
         const cacheKey = new Request(boardCacheKeyUrl(date, listMode));
@@ -769,6 +878,7 @@ export function createWorkerHandler({
         if (env?.PUCKPULSE_KV) {
           const pubBoard = await env.PUCKPULSE_KV.get(publishedBoardKvKey(date));
           if (pubBoard) {
+            memBoardCache.set(memBoardKey, pubBoard, Math.min(90_000, ttl * 1000), 'KV-PUBLISHED');
             const resp = new Response(pubBoard, {
               status: 200,
               headers: {
@@ -784,31 +894,57 @@ export function createWorkerHandler({
             }
             return resp;
           }
+
+          const autoBoard = await env.PUCKPULSE_KV.get(autoBoardKvKey(date, listMode));
+          if (autoBoard) {
+            memBoardCache.set(memBoardKey, autoBoard, Math.min(90_000, ttl * 1000), 'KV-AUTO');
+            const resp = new Response(autoBoard, {
+              status: 200,
+              headers: {
+                ...getSecurityHeaders(),
+                'Cache-Control': `public, max-age=${Math.min(180, ttl)}, stale-while-revalidate=${ttl}`,
+                'X-PuckPulse-Cache': 'KV-AUTO',
+              },
+            });
+            if (cache) {
+              const p = cache.put(cacheKey, resp.clone());
+              if (ctx?.waitUntil) ctx.waitUntil(p);
+              else await p;
+            }
+            return resp;
+          }
         }
 
         try {
           const board = await buildBoardWithKvPriority({ date, listMode, env, fetcher });
           const bodyStr = JSON.stringify(board);
+          const cacheTag = board.source === 'tims-published' ? 'KV-REBUILT' : 'MISS';
+          memBoardCache.set(memBoardKey, bodyStr, Math.min(90_000, ttl * 1000), cacheTag);
+
           const response = new Response(bodyStr, {
             status: 200,
             headers: {
               ...getSecurityHeaders(),
               'Cache-Control': `public, max-age=${Math.min(180, ttl)}, stale-while-revalidate=${ttl}`,
-              'X-PuckPulse-Cache': board.source === 'tims-published' ? 'KV-REBUILT' : 'MISS',
+              'X-PuckPulse-Cache': cacheTag,
             },
           });
 
+          const bgTasks = [];
           if (cache) {
-            const putPromise = cache.put(cacheKey, response.clone());
-            if (ctx?.waitUntil) ctx.waitUntil(putPromise);
-            else await putPromise;
+            bgTasks.push(cache.put(cacheKey, response.clone()));
           }
-          if (env?.PUCKPULSE_KV && board.source === 'tims-published') {
-            const kvPromise = env.PUCKPULSE_KV.put(publishedBoardKvKey(date), bodyStr, {
-              expirationTtl: ttl,
-            });
-            if (ctx?.waitUntil) ctx.waitUntil(kvPromise);
-            else await kvPromise;
+          if (env?.PUCKPULSE_KV) {
+            const kvKey =
+              board.source === 'tims-published'
+                ? publishedBoardKvKey(date)
+                : autoBoardKvKey(date, listMode);
+            bgTasks.push(env.PUCKPULSE_KV.put(kvKey, bodyStr, { expirationTtl: ttl }));
+          }
+          if (bgTasks.length > 0) {
+            const allTasks = Promise.all(bgTasks);
+            if (ctx?.waitUntil) ctx.waitUntil(allTasks);
+            else await allTasks;
           }
 
           console.log(
@@ -863,6 +999,7 @@ export function createWorkerHandler({
               list3: body.list3,
             },
             fetcher,
+            kv: env?.PUCKPULSE_KV || null,
           });
 
           return jsonResponse(board, 200, { 'Cache-Control': 'no-store' });
@@ -904,25 +1041,60 @@ export function createWorkerHandler({
 
     // Serve static assets through Cloudflare Workers Static Assets binding
     // (Workers Assets automatically resolves /admin -> public/admin.html cleanly without redirect loops)
+    const isWorkersDevHost = url.hostname.endsWith('.workers.dev');
     if (env?.ASSETS && typeof env.ASSETS.fetch === 'function') {
-      const assetRes = await env.ASSETS.fetch(request);
+      let assetRes = await env.ASSETS.fetch(request);
+      if (assetRes.status === 404 && method === 'GET') {
+        const notFoundUrl = new URL('/404.html', url.origin);
+        const notFoundAsset = await env.ASSETS.fetch(new Request(notFoundUrl.toString()));
+        if (notFoundAsset.ok) {
+          assetRes = new Response(notFoundAsset.body, {
+            status: 404,
+            headers: notFoundAsset.headers,
+          });
+        }
+      }
       const secured = withSecurityHeaders(assetRes);
-      if (path === '/admin' || path === '/admin/' || path === '/admin.html') {
+      if (
+        isWorkersDevHost ||
+        path === '/admin' ||
+        path === '/admin/' ||
+        path === '/admin.html'
+      ) {
         secured.headers.set('X-Robots-Tag', 'noindex, nofollow');
       }
       return secured;
     }
 
-    return jsonResponse({ error: 'Not found.' }, 404);
+    return new Response(
+      '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><title>Page Not Found | PuckPulse</title></head><body><h1>404 — Page Not Found</h1><p><a href="/">Back to Today’s Picks</a></p></body></html>',
+      {
+        status: 404,
+        headers: {
+          ...getSecurityHeaders('text/html; charset=utf-8'),
+          'X-Robots-Tag': 'noindex, nofollow',
+        },
+      }
+    );
   }
 
   async function handleScheduled(_event, env = {}, ctx = null) {
     const date = getHockeyDayET();
     const listMode = String(env?.LIST_PROVIDER || 'auto');
-    const ttl = Number(env?.BOARD_CACHE_TTL_SECONDS) || 600;
+    const ttl = Number(env?.BOARD_CACHE_TTL_SECONDS) || 900;
 
     const task = (async () => {
       try {
+        // Incrementally keep all 32 NHL team rosters warm in KV (10 teams/tick -> 0 subrequests during user/admin requests)
+        if (env?.PUCKPULSE_KV) {
+          await warmRosterCache({
+            kv: env.PUCKPULSE_KV,
+            teams: ALL_NHL_TEAMS,
+            maxFetch: 10,
+            fetcher,
+          });
+        }
+
         const board = await buildBoardWithKvPriority({ date, listMode, env, fetcher });
         const bodyStr = JSON.stringify(board);
 
@@ -941,8 +1113,12 @@ export function createWorkerHandler({
           );
         }
 
-        if (env?.PUCKPULSE_KV && board.source === 'tims-published') {
-          await env.PUCKPULSE_KV.put(publishedBoardKvKey(date), bodyStr, {
+        if (env?.PUCKPULSE_KV) {
+          const kvKey =
+            board.source === 'tims-published'
+              ? publishedBoardKvKey(date)
+              : autoBoardKvKey(date, listMode);
+          await env.PUCKPULSE_KV.put(kvKey, bodyStr, {
             expirationTtl: ttl,
           });
         }
